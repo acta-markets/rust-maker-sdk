@@ -155,6 +155,31 @@ pub struct TokenInfo {
     /// Whether the feed trades now; times are absolute, so a cached copy stays readable.
     pub session: crate::ws::types::server::MarketSession,
     pub protocol_fees: TokenProtocolFees,
+    pub display: TokenDisplay,
+}
+
+/// How the token is shown, set by Acta.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TokenDisplay {
+    /// Not described yet: show the symbol.
+    Unset {},
+    Described {
+        name: String,
+        logo_url: String,
+        asset_class: AssetClass,
+        /// Lower is listed first.
+        rank: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetClass {
+    Crypto,
+    Stable,
+    Stock,
+    Commodity,
 }
 
 /// Protocol fees a market quoted in this token pays, from the token's on-chain config.

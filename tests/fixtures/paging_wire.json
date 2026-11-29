@@ -141,6 +141,9 @@
     "type": "GetMarketDescriptors",
     "data": {
       "request_id": "a1b2c3d4-0000-4000-8000-000000000009",
+      "market_pda": {
+        "type": "all"
+      },
       "limit": 200,
       "cursor": {
         "type": "start"
@@ -517,6 +520,9 @@
           },
           "protocol_fees": {
             "type": "not_quote_token"
+          },
+          "display": {
+            "type": "unset"
           }
         },
         {
@@ -539,6 +545,13 @@
             "type": "quote",
             "premium_bps": 100,
             "volume_bps": 10
+          },
+          "display": {
+            "type": "described",
+            "name": "USD Coin",
+            "logo_url": "https://acta.example/tokens/usdc.svg",
+            "asset_class": "crypto",
+            "rank": 100
           }
         }
       ],

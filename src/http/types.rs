@@ -120,6 +120,26 @@ pub struct VaultMetadata {
 
     #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
     pub logo_url: Option<String>,
+    pub listing: VaultListing,
+}
+
+/// Whether Earn features the vault; lower `rank` first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VaultListing {
+    Unlisted {},
+    Featured { rank: u32, estimate: AprEstimate },
+}
+
+/// An APR assumption shown until the vault has its own returns; never a live result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AprEstimate {
+    None {},
+    Estimated {
+        staking_apr_bps: u32,
+        premium_apr_bps: u32,
+    },
 }
 
 /// Leg balance moved into a vault ATA of another mint, pending return to a leg.

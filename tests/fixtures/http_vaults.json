@@ -188,7 +188,10 @@
         "description": null,
         "website": "https://acta.markets",
         "twitter": "acta_markets",
-        "logo_url": null
+        "logo_url": null,
+        "listing": {
+          "type": "unlisted"
+        }
       }
     },
     {

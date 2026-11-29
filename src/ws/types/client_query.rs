@@ -112,6 +112,8 @@ pub struct GetMarketDescriptorsMessage {
     pub limit: u32,
     pub cursor: Cursor,
     pub request_id: Uuid,
+    /// One market's descriptor, or every active market's.
+    pub market_pda: QueryFilter<Address32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

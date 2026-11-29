@@ -1666,7 +1666,7 @@ fn reference_frames_decode() {
         "type": "Tokens",
         "data": { "next_cursor": null,
             "request_id": "00000000-0000-0000-0000-000000000000",
-            "tokens": [{ "mint": "bvgRxX4i3TVxu72eSGE1dkLjPMunReapc72mEmn3E6U", "symbol": "SOL", "decimals": 9, "oracle_feed_ids": [], "role": { "type": "underlying", "size_rule": { "min_size": "1", "max_size": "10", "step": "1" }, "strike_tick": "500000000", "quote_mints": ["63QRh6CpNaGpV13A7eV99sdKhBE2z1Yh8knawNfMqqbm"] }, "schedule": { "type": "pyth", "spec": "America/New_York;0930-1600,0930-1600,0930-1600,0930-1600,0930-1600,C,C;" }, "session": { "type": "closed", "opens_at": 1710000000 }, "protocol_fees": { "type": "not_quote_token" } }]
+            "tokens": [{ "mint": "bvgRxX4i3TVxu72eSGE1dkLjPMunReapc72mEmn3E6U", "symbol": "SOL", "decimals": 9, "oracle_feed_ids": [], "role": { "type": "underlying", "size_rule": { "min_size": "1", "max_size": "10", "step": "1" }, "strike_tick": "500000000", "quote_mints": ["63QRh6CpNaGpV13A7eV99sdKhBE2z1Yh8knawNfMqqbm"] }, "schedule": { "type": "pyth", "spec": "America/New_York;0930-1600,0930-1600,0930-1600,0930-1600,0930-1600,C,C;" }, "session": { "type": "closed", "opens_at": 1710000000 }, "protocol_fees": { "type": "not_quote_token" }, "display": { "type": "described", "name": "Solana", "logo_url": "https://acta.example/sol.png", "asset_class": "crypto", "rank": 1 } }]
         }
     }))
     .unwrap();

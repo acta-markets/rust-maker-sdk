@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.14.0 - 2026-11-29
+
+Breaking: new required wire fields.
+
+- `TokenInfo.display` is `Unset` or `Described { name, logo_url, asset_class, rank }`.
+- `VaultMetadata.listing` is `Unlisted` or `Featured { rank, estimate }`.
+- `GetMarketDescriptorsMessage.market_pda` is `QueryFilter::All {}` or `QueryFilter::Only { value }`
+  for one market's descriptor.
+
 ## 0.13.1 - 2026-11-25
 
 Breaking: one stream per quote, RFQ and taker order, one reply per command; every order ends once.
