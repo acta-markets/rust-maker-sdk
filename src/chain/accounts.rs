@@ -2,7 +2,8 @@ use solana_account::Account;
 use solana_pubkey::Pubkey;
 
 use super::ChainError;
-use crate::types::{Decimals, OptionTerms, OrderId, Quantity, Strike, TakerSide};
+use crate::terms::{ChainTerms, LEGS_BYTES, PositionType};
+use crate::types::{Decimals, OrderId, Quantity};
 
 const ACCOUNT_OFFSET_DISCRIMINATOR: usize = 0;
 const ACCOUNT_OFFSET_VERSION: usize = 1;
@@ -42,9 +43,10 @@ impl TryFrom<u8> for PositionStatus {
 
 #[derive(Debug, Clone)]
 pub struct PositionInfo {
-    pub terms: OptionTerms,
-    /// On a buy the wallet buyer is the `holder` and the maker the `writer`.
-    pub side: TakerSide,
+    /// The holder's terms as stored.
+    pub terms: ChainTerms,
+    /// The taker holds: a taker buy, flag bit 2.
+    pub taker_is_holder: bool,
     pub flags: u8,
     pub flags2: u8,
     pub flags3: u8,
@@ -58,8 +60,10 @@ pub struct PositionInfo {
 
 #[derive(Debug, Clone)]
 pub struct MarketInfo {
+    pub seeds: MarketSeeds,
     pub expiry_ts: u64,
-    pub is_put: bool,
+    /// The position types the market opens now: bit `1 << position_type`.
+    pub position_types: u8,
     pub is_finalized: bool,
     pub settlement_price: u64,
     pub underlying_mint: Pubkey,
@@ -115,6 +119,7 @@ const POSITION_OFFSET_MARKET: usize = 72;
 const POSITION_OFFSET_STRIKE: usize = 104;
 const POSITION_OFFSET_QUANTITY: usize = 112;
 const POSITION_OFFSET_ORDER_ID: usize = 128;
+const POSITION_OFFSET_LEGS: usize = 168;
 pub(crate) const POSITION_LEN: usize = 424;
 const POSITION_VERSION: u8 = 2;
 
@@ -131,33 +136,32 @@ impl PositionInfo {
         order_id.copy_from_slice(
             &account.data[POSITION_OFFSET_ORDER_ID..POSITION_OFFSET_ORDER_ID + 32],
         );
-        let product =
-            crate::ChainPositionType::try_from(account.data[POSITION_OFFSET_POSITION_TYPE])
-                .map_err(|error| ChainError::InvalidPositionType(error.0))?;
-        let strike = Strike::new(read_u64(&account.data, POSITION_OFFSET_STRIKE)?);
-        let upper = if product.is_spread() {
-            Some(Strike::new(read_u64(&account.data, 168)?))
+        let status = PositionStatus::try_from(account.data[POSITION_OFFSET_STATUS])?;
+        let position_type = account.data[POSITION_OFFSET_POSITION_TYPE];
+        let legs = account.data[POSITION_OFFSET_LEGS..POSITION_OFFSET_LEGS + LEGS_BYTES]
+            .try_into()
+            .map_err(|_| ChainError::InvalidAccountData)?;
+        let strike = read_u64(&account.data, POSITION_OFFSET_STRIKE)?;
+        let payer = account.data[POSITION_OFFSET_LEGS + LEGS_BYTES];
+        // A closed position is a zeroed tombstone: its terms are not checked.
+        let terms = if status == PositionStatus::Closed {
+            ChainTerms::unchecked(
+                PositionType::try_from(position_type)
+                    .map_err(|_| ChainError::InvalidPositionType(position_type))?,
+                strike,
+                legs,
+            )
         } else {
-            None
+            ChainTerms::from_chain(position_type, strike, legs, payer)
+                .map_err(|_| ChainError::InvalidPositionType(position_type))?
         };
-        let terms = OptionTerms::from_chain(match product {
-            crate::ChainPositionType::CoveredCall => crate::ChainTerms::CoveredCall { strike },
-            crate::ChainPositionType::CashSecuredPut => {
-                crate::ChainTerms::CashSecuredPut { strike }
-            }
-            _ => crate::ChainTerms::from_parts(product, strike, upper)?,
-        });
         Ok(Self {
             terms,
-            side: if account.data[5] & POSITION_FLAG_TAKER_BUY != 0 {
-                TakerSide::Buy
-            } else {
-                TakerSide::Sell
-            },
+            taker_is_holder: account.data[5] & POSITION_FLAG_TAKER_BUY != 0,
             flags: account.data[5],
             flags2: account.data[6],
             flags3: account.data[7],
-            status: PositionStatus::try_from(account.data[POSITION_OFFSET_STATUS])?,
+            status,
             writer: read_pubkey(&account.data, POSITION_OFFSET_WRITER)?,
             holder: read_pubkey(&account.data, POSITION_OFFSET_HOLDER)?,
             market_pda: read_pubkey(&account.data, POSITION_OFFSET_MARKET)?,
@@ -177,26 +181,62 @@ const MARKET_OFFSET_UNDERLYING_TOKEN_PROGRAM: usize = 96;
 const MARKET_OFFSET_QUOTE_TOKEN_PROGRAM: usize = 128;
 const MARKET_LEN: usize = 416;
 const POSITION_FLAG_TAKER_BUY: u8 = 1 << 2;
-const MARKET_FLAG_PUT: u8 = 1;
+const MARKET_VERSION: u8 = 2;
+const MARKET_LEGACY_VERSION: u8 = 1;
+const MARKET_FLAG_LEGACY_IS_PUT: u8 = 1;
+const MARKET_POSITION_TYPES_KNOWN: u8 = 0b1111;
 const MARKET_FLAG_FINALIZED: u8 = 2;
 
+/// How a market's address is seeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarketSeeds {
+    /// One market per expiry.
+    Expiry,
+    /// A version-1 market per expiry and option kind. It opens nothing and only runs out its
+    /// positions.
+    LegacyKind { is_put: bool },
+}
+
 impl MarketInfo {
-    /// Decodes a market account owned by `program_id` with the current header and layout.
+    /// Decodes a market account owned by `program_id`, current or version 1.
     pub fn from_account(account: &Account, program_id: &Pubkey) -> Result<Self, ChainError> {
+        let legacy = account.data.get(ACCOUNT_OFFSET_VERSION) == Some(&MARKET_LEGACY_VERSION);
+        let version = if legacy {
+            MARKET_LEGACY_VERSION
+        } else {
+            MARKET_VERSION
+        };
         let data = current_layout(
             account,
             program_id,
             MARKET_DISCRIMINATOR,
-            ACCOUNT_VERSION,
+            version,
             MARKET_LEN,
         )?;
         let flags = data[MARKET_OFFSET_FLAGS];
-        if flags & !(MARKET_FLAG_PUT | MARKET_FLAG_FINALIZED) != 0 {
-            return Err(ChainError::InvalidAccountData);
-        }
+        let position_types = data[MARKET_OFFSET_FLAGS + 1];
+        let seeds = if legacy {
+            if flags & !(MARKET_FLAG_FINALIZED | MARKET_FLAG_LEGACY_IS_PUT) != 0
+                || position_types != 0
+            {
+                return Err(ChainError::InvalidAccountData);
+            }
+            MarketSeeds::LegacyKind {
+                is_put: flags & MARKET_FLAG_LEGACY_IS_PUT != 0,
+            }
+        } else {
+            if flags & !MARKET_FLAG_FINALIZED != 0
+                || position_types == 0
+                || position_types & !MARKET_POSITION_TYPES_KNOWN != 0
+            {
+                return Err(ChainError::InvalidAccountData);
+            }
+            MarketSeeds::Expiry
+        };
         Ok(Self {
+            seeds,
             expiry_ts: read_u64(data, MARKET_OFFSET_EXPIRY)?,
-            is_put: flags & MARKET_FLAG_PUT != 0,
+            position_types,
             is_finalized: flags & MARKET_FLAG_FINALIZED != 0,
             settlement_price: read_u64(data, 16)?,
             underlying_decimals: Decimals::new(data[MARKET_OFFSET_UNDERLYING_DECIMALS]),
@@ -206,6 +246,30 @@ impl MarketInfo {
             underlying_token_program_id: read_pubkey(data, MARKET_OFFSET_UNDERLYING_TOKEN_PROGRAM)?,
             quote_token_program_id: read_pubkey(data, MARKET_OFFSET_QUOTE_TOKEN_PROGRAM)?,
         })
+    }
+
+    /// The address this market lives at under `program_id`.
+    #[must_use]
+    pub fn address(&self, program_id: &Pubkey) -> Pubkey {
+        let (underlying, quote) = (&self.underlying_mint, &self.quote_mint);
+        match self.seeds {
+            MarketSeeds::Expiry => {
+                crate::quote::market_pda(program_id, underlying, quote, self.expiry_ts)
+            }
+            MarketSeeds::LegacyKind { is_put } => {
+                Pubkey::find_program_address(
+                    &[
+                        b"market",
+                        underlying.as_ref(),
+                        quote.as_ref(),
+                        &self.expiry_ts.to_le_bytes(),
+                        &[u8::from(is_put)],
+                    ],
+                    program_id,
+                )
+                .0
+            }
+        }
     }
 }
 

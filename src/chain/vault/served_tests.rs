@@ -1,3 +1,4 @@
+use std::num::NonZeroU64;
 use std::str::FromStr;
 
 use base64::engine::general_purpose::STANDARD;
@@ -8,12 +9,16 @@ use solana_message::{AddressLookupTableAccount, Message, VersionedMessage, v0};
 use solana_pubkey::Pubkey;
 use uuid::Uuid;
 
+use crate::terms::ChainTerms;
 use crate::ws::types::SwapStaging;
 
 use super::*;
+use crate::chain::vault::structure_tests::{
+    fixture_key as key, fixture_manager as manager, fixture_num as num, fixture_table as table,
+};
 use crate::chain::vault::{
-    MAX_VAULT_SWAP_ROUTE_ACCOUNTS, PriceRoute, VaultManager, VaultManagerArgs, VaultStagedSlot,
-    VaultStagingState, VaultTradeTerms, pyth_price_feed_account,
+    MAX_VAULT_SWAP_ROUTE_ACCOUNTS, PriceRoute, VaultManager, VaultStagedSlot, VaultStagingState,
+    VaultTradeTerms,
 };
 use crate::types::OrderId;
 use crate::ws::types::{SponsoredTxToSignData, SwapQuote, SwapQuoteData};
@@ -31,36 +36,8 @@ fn cases() -> Vec<Value> {
     serde_json::from_str::<Vec<Value>>(FIXTURE).unwrap()
 }
 
-fn key(value: &Value) -> Pubkey {
-    Pubkey::from_str(value.as_str().unwrap()).unwrap()
-}
-
-fn num(value: &Value) -> u64 {
-    value.as_u64().unwrap()
-}
-
 fn keeper(case: &Value) -> Pubkey {
     key(&case["keeper"])
-}
-
-fn manager(case: &Value, field: &str) -> VaultManager {
-    let vault = &case[field];
-    VaultManager::new(VaultManagerArgs {
-        program_id: key(&case["program_id"]),
-        vault_id: hex::decode(vault["vault_id"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap(),
-        actor: key(&vault["actor"]),
-        delegate_authority: key(&vault["delegate_authority"]),
-        main_mint: key(&vault["main_mint"]),
-        second_mint: key(&vault["second_mint"]),
-        share_mint: key(&vault["share_mint"]),
-        main_token_program: key(&vault["main_token_program"]),
-        second_token_program: key(&vault["second_token_program"]),
-        second_leg_generation: 0,
-    })
-    .unwrap()
 }
 
 fn terms(case: &Value) -> VaultTradeTerms {
@@ -69,26 +46,12 @@ fn terms(case: &Value) -> VaultTradeTerms {
         underlying_mint: key(&p["underlying_mint"]),
         quote_mint: key(&p["quote_mint"]),
         expiry_ts: num(&p["expiry_ts"]),
-        is_put: p["is_put"].as_bool().unwrap(),
-        side: crate::types::TakerSide::Sell,
-        strike: num(&p["strike"]),
+        terms: ChainTerms::physical(p["is_put"].as_bool().unwrap(), num(&p["strike"])),
+        taker_is_holder: false,
         quantity: num(&p["quantity"]),
         price: num(&p["price"]),
         valid_until: num(&p["valid_until"]),
         nonce: num(&p["nonce"]),
-    }
-}
-
-fn table(case: &Value) -> AddressLookupTableAccount {
-    let table = &case["served"]["lookup_table"];
-    AddressLookupTableAccount {
-        key: key(&table["key"]),
-        addresses: table["addresses"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(key)
-            .collect(),
     }
 }
 
@@ -160,29 +123,23 @@ fn price_routes(case: &Value) -> (PriceRoute, PriceRoute) {
     (route("main_route"), route("second_route"))
 }
 
-/// Fixed accounts plus the served price section.
+/// Fixed accounts plus, for a recovery, the served price section.
 fn swap_prefix(case: &Value) -> usize {
+    if case["swap"]["mode"] != "recovery" {
+        return 12;
+    }
     let (main, second) = price_routes(case);
     let Some(staging) = staging_routes(case).pop() else {
-        return 14
+        return 12
             + manager(case, "swapper")
                 .price_section(&main, &second, 0)
                 .unwrap()
                 .len();
     };
-    let leg = if case["staging"]["leg"] == "main" {
-        main.clone()
-    } else {
-        second
-    };
-    let recovery_tail = if case["swap"]["mode"] == "recovery" {
-        2 + main.accounts(Pubkey::default(), 1).len()
-    } else {
-        0
-    };
-    14 + leg.accounts(Pubkey::default(), 0).len()
+    12 + second.accounts(Pubkey::default(), 0).len()
         + staging.accounts(Pubkey::default(), 1).len()
-        + recovery_tail
+        + 2
+        + main.accounts(Pubkey::default(), 1).len()
 }
 
 /// Slot before the request: empty at `generation - 1` to stage, holding the amount to unstage.
@@ -298,7 +255,7 @@ fn verify(
                     writer: &writer,
                     maker_owner: key(&case["maker_owner"]),
                     maker_quote_signer: key(&case["position"]["quote_signer"]),
-                    terms: VaultOpenTerms::Physical(terms),
+                    terms,
                 },
                 tables,
                 BOUNDS,
@@ -313,7 +270,7 @@ fn verify(
                     keeper: keeper(case),
                     writer: &writer,
                     holder: &holder,
-                    terms: VaultOpenTerms::Physical(terms),
+                    terms,
                 },
                 tables,
                 BOUNDS,
@@ -328,7 +285,7 @@ fn verify(
                     keeper: keeper(case),
                     holder: &holder,
                     taker: key(&case["taker"]),
-                    terms: VaultOpenTerms::Physical(terms),
+                    terms,
                 },
                 tables,
                 BOUNDS,
@@ -353,9 +310,8 @@ fn terms_or_default(case: &Value) -> VaultTradeTerms {
             underlying_mint: Pubkey::default(),
             quote_mint: Pubkey::default(),
             expiry_ts: 0,
-            is_put: false,
-            side: crate::types::TakerSide::Sell,
-            strike: 0,
+            terms: ChainTerms::physical(false, 0),
+            taker_is_holder: false,
             quantity: 0,
             price: 0,
             valid_until: 0,
@@ -600,27 +556,22 @@ fn open_terms_and_counterparties_are_bound() {
     for case in cases().iter().filter(|case| case["position"].is_object()) {
         let tx = served_tx(case);
         let tables = [table(case)];
-        let mutations: [fn(&mut VaultTradeTerms); 7] = [
-            |terms: &mut VaultTradeTerms| terms.strike += 1,
-            |terms: &mut VaultTradeTerms| terms.quantity += 1,
-            |terms: &mut VaultTradeTerms| terms.price += 1,
-            |terms: &mut VaultTradeTerms| terms.valid_until -= 1,
-            |terms: &mut VaultTradeTerms| terms.nonce += 1,
-            |terms: &mut VaultTradeTerms| terms.expiry_ts += 1,
-            |terms: &mut VaultTradeTerms| terms.is_put = !terms.is_put,
-        ];
-        for mutate in mutations {
+        for field in [
+            "strike",
+            "quantity",
+            "price",
+            "valid_until",
+            "nonce",
+            "expiry_ts",
+            "is_put",
+        ] {
             let mut changed = case.clone();
-            let mut terms = terms(case);
-            mutate(&mut terms);
             let p = &mut changed["position"];
-            p["strike"] = terms.strike.into();
-            p["quantity"] = terms.quantity.into();
-            p["price"] = terms.price.into();
-            p["valid_until"] = terms.valid_until.into();
-            p["nonce"] = terms.nonce.into();
-            p["expiry_ts"] = terms.expiry_ts.into();
-            p["is_put"] = terms.is_put.into();
+            p[field] = match field {
+                "is_put" => (!p[field].as_bool().unwrap()).into(),
+                "valid_until" => (num(&p[field]) - 1).into(),
+                _ => (num(&p[field]) + 1).into(),
+            };
             assert!(verify(&changed, &tx, &tables).is_err());
         }
         let mut stranger = case.clone();
@@ -645,7 +596,7 @@ fn vault_writer_builder_refuses_a_buy_before_constructing_instructions() {
         .find(|case| case["kind"] == "vault_taker")
         .expect("vault taker fixture");
     let mut trade_terms = terms(&case);
-    trade_terms.side = crate::types::TakerSide::Buy;
+    trade_terms.taker_is_holder = true;
 
     assert!(matches!(
         manager(&case, "writer").open_position_as_writer(
@@ -766,44 +717,13 @@ fn swap_terms_follow_the_request() {
             )
             .map(|_| ())
         };
-        assert_eq!(
-            with(&routes, &[2], &quote),
-            Err(VaultIntentError::PriceSection("main"))
-        );
+        // A rebalance reads no prices: any shard set verifies.
+        with(&routes, &[2], &quote).unwrap();
         let crossed = (routes.1.clone(), routes.0.clone());
         assert!(matches!(
             with(&crossed, &SHARDS, &quote),
             Err(VaultIntentError::Intent(VaultChainError::InvalidInput(_)))
         ));
-
-        let (payer, mut ixs) = decoded(case);
-        let feed = routes
-            .1
-            .bricks
-            .iter()
-            .find_map(|brick| match brick {
-                crate::chain::vault::PriceBrick::Pyth(pyth) => Some(pyth.feed_id),
-                _ => None,
-            })
-            .unwrap();
-        let s = swap_index(case);
-        let second_feed = ixs[s].accounts[..swap_prefix(case)]
-            .iter()
-            .rposition(|meta| meta.pubkey == pyth_price_feed_account(&feed, 1))
-            .unwrap();
-        ixs[s].accounts[second_feed].pubkey = pyth_price_feed_account(&feed, 2);
-        let other_shard = swap_quote(case, compile(payer, &ixs, &tables));
-        assert_eq!(
-            with(&routes, &SHARDS, &other_shard),
-            Err(VaultIntentError::PriceSection("second"))
-        );
-        ixs[s].accounts[second_feed].pubkey = pyth_price_feed_account(&feed, 1);
-        let shard_one = swap_quote(case, compile(payer, &ixs, &tables));
-        with(&routes, &SHARDS, &shard_one).unwrap();
-        assert_eq!(
-            with(&routes, &[0], &shard_one),
-            Err(VaultIntentError::PriceSection("second"))
-        );
     }
 }
 
@@ -1001,9 +921,8 @@ fn served_minimum_below_the_operator_floor_is_rejected() {
             .swap(
                 kind,
                 &VaultSwapPlan {
-                    price_section: ixs[s].accounts[14..prefix].to_vec(),
                     amount_in: num(&case["swap"]["amount"]),
-                    minimum_out: 1,
+                    minimum_out: NonZeroU64::new(1),
                     valid_until: num(&case["swap"]["valid_until"]),
                     hops: served_hops(
                         ixs[s].data[header_len(case) - 1],
@@ -1117,8 +1036,8 @@ fn swap_hops_are_confined_and_bounded() {
             Err(VaultIntentError::Route(_))
         ));
         assert!(matches!(
-            raw(&|ix| ix.accounts[13].pubkey = Pubkey::new_unique()),
-            Err(VaultIntentError::Account { index, position: 13, .. }) if index == s
+            raw(&|ix| ix.accounts[11].pubkey = Pubkey::new_unique()),
+            Err(VaultIntentError::Account { index, position: 11, .. }) if index == s
         ));
         assert!(matches!(
             check(&edit(0, &|hop| {
@@ -1150,11 +1069,11 @@ fn swap_hops_are_confined_and_bounded() {
         }
         // Exponent `merge` burns the input leg's PT mint; a Generic SY redeem the staging mint.
         let burned = if case["staging"].is_object() {
-            ixs[s].accounts[9].pubkey
-        } else if swap_request(case).direction == VaultSwapDirection::MainToSecond {
             ixs[s].accounts[7].pubkey
+        } else if swap_request(case).direction == VaultSwapDirection::MainToSecond {
+            ixs[s].accounts[5].pubkey
         } else {
-            ixs[s].accounts[8].pubkey
+            ixs[s].accounts[6].pubkey
         };
         // Setup instructions may share the served hop's accounts, so the shape goes in front.
         let shaped = edit(0, &|hop| {
@@ -1171,18 +1090,17 @@ fn swap_hops_are_confined_and_bounded() {
             hop.accounts.splice(0..0, shape);
         });
         check(&shaped).unwrap();
-        let mut policy = shaped.clone();
-        policy[0]
+        let mut global_config = shaped.clone();
+        global_config[0]
             .accounts
-            .push(AccountMeta::new(vault.addresses.policy, false));
+            .push(AccountMeta::new(vault.addresses.global_config, false));
         assert_eq!(
-            check(&policy),
+            check(&global_config),
             Err(VaultIntentError::Route(
                 "route makes a read-only account writable"
             ))
         );
         for pinned in [
-            vault.addresses.policy,
             vault.addresses.global_config,
             vault.addresses.swap_venues,
             vault.addresses.manager_stake_ata,
@@ -1197,20 +1115,19 @@ fn swap_hops_are_confined_and_bounded() {
                 ))
             );
         }
-        // The initial pair is read before hops; recovery's MAIN tail stays pinned.
-        let price_end = if case["swap"]["mode"] == "recovery" {
-            prefix - 2 - price_routes(case).0.accounts(Pubkey::default(), 1).len()
-        } else {
-            prefix
-        };
-        for priced in [
-            ixs[s].accounts[14].pubkey,
-            ixs[s].accounts[price_end - 1].pubkey,
-        ] {
-            check(&edit(last, &|hop| {
-                hop.accounts.push(AccountMeta::new(priced, false))
-            }))
-            .unwrap();
+        // A recovery reads its prices before hops; its MAIN tail stays pinned.
+        let recovery = case["swap"]["mode"] == "recovery";
+        if recovery {
+            let price_end = prefix - 2 - price_routes(case).0.accounts(Pubkey::default(), 1).len();
+            for priced in [
+                ixs[s].accounts[12].pubkey,
+                ixs[s].accounts[price_end - 1].pubkey,
+            ] {
+                check(&edit(last, &|hop| {
+                    hop.accounts.push(AccountMeta::new(priced, false))
+                }))
+                .unwrap();
+            }
         }
         assert_eq!(
             check(&edit(0, &|hop| hop
@@ -1272,15 +1189,12 @@ fn swap_hops_are_confined_and_bounded() {
             );
         }
 
-        let first_leg = if case["staging"]["leg"] == "second" {
-            "second"
-        } else {
-            "main"
-        };
-        assert_eq!(
-            raw(&|ix| ix.accounts[14].pubkey = Pubkey::new_unique()),
-            Err(VaultIntentError::PriceSection(first_leg))
-        );
+        if recovery {
+            assert_eq!(
+                raw(&|ix| ix.accounts[12].pubkey = Pubkey::new_unique()),
+                Err(VaultIntentError::PriceSection("second"))
+            );
+        }
     }
 }
 
@@ -1563,6 +1477,26 @@ fn recovery_stage_pins_main_valuation_and_hop_program() {
         )
     };
     check(&ixs).unwrap();
+    let (vault, routes, staging) = (
+        manager(&case, "swapper"),
+        price_routes(&case),
+        staging_routes(&case),
+    );
+    let quote = swap_quote(&case, compile(payer, &ixs, &tables));
+    for (shards, leg) in [([2], "second"), ([0], "staging")] {
+        assert_eq!(
+            verify_vault_swap(
+                &VaultSwapIntent {
+                    account: vault.test_account(fixture_slot(&case)),
+                    ..swap_intent(&vault, &request, &quote, &routes, &staging, &shards, 0)
+                },
+                &tables,
+                BOUNDS,
+            )
+            .map(|_| ()),
+            Err(VaultIntentError::PriceSection(leg))
+        );
+    }
     for position in tail..=prefix {
         let mut changed = ixs.clone();
         changed[s]
@@ -1602,14 +1536,14 @@ fn served_vault_writer_buys_verify_for_the_wallet_holder() {
             signature_deadline_at: std::time::UNIX_EPOCH,
         };
         let buy = VaultTradeTerms {
-            side: crate::types::TakerSide::Buy,
+            taker_is_holder: true,
             ..terms(case)
         };
         let intent = |holder: Pubkey, terms: VaultTradeTerms| VaultOpenIntent::Buy {
             keeper: keeper(case),
             writer: &writer,
             holder,
-            terms: VaultOpenTerms::Physical(terms),
+            terms,
         };
         let holder = key(&case["holder"]);
         verify_vault_open(&to_sign, &intent(holder, buy), &[table(case)], BOUNDS)
@@ -1648,7 +1582,6 @@ fn vault_buy(
         last_valid_block_height: 1,
         signature_deadline_at: std::time::UNIX_EPOCH,
     };
-    let terms = VaultOpenTerms::Physical(terms);
     let intent = match &writer {
         None => VaultOpenIntent::Purchase {
             keeper: keeper(case),
@@ -1673,7 +1606,7 @@ fn backend_built_vault_buys_verify_and_bind_their_terms() {
     assert_eq!(cases.len(), 8);
     for case in &cases {
         let buy = VaultTradeTerms {
-            side: crate::types::TakerSide::Buy,
+            taker_is_holder: true,
             ..terms(case)
         };
         vault_buy(case, buy).unwrap_or_else(|error| panic!("{} rejected: {error}", case["kind"]));

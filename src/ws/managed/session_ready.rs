@@ -44,75 +44,76 @@ pub(super) async fn establish(
     auth: &AuthOutcome,
     step: &ReadinessStep,
 ) -> Result<(), SessionFailure> {
-    if config.endpoint == MakerWsEndpoint::Quote {
-        let mut request = GetSubscriptionsMessage::default();
-        let mut actual = SubscriptionsMessage {
-            request_id: request.request_id,
-            next_cursor: None,
-            channels: Vec::new(),
-            underlying_mints: Vec::new(),
-            quote_mints: Vec::new(),
-        };
-        let mut continuation = crate::paging::Continuation::default();
-        loop {
-            write_message(
-                client,
-                config,
-                &ClientMessage::GetSubscriptions(request.clone()),
-            )
-            .await
-            .map_err(|error| SessionFailure::Retryable(error.to_string()))?;
-            let page = wait_for_subscriptions(client, inbound, request.request_id).await?;
-            use crate::ws::maker::PagedRequest;
-            GetSubscriptionsMessage::append(&mut actual, page);
-            let Some(cursor) = continuation
-                .advance(actual.next_cursor.as_deref())
-                .map_err(|error| SessionFailure::Retryable(error.to_string()))?
-            else {
-                break;
+    match config.endpoint {
+        MakerWsEndpoint::Quote => {
+            let mut request = GetSubscriptionsMessage::default();
+            let mut actual = SubscriptionsMessage {
+                request_id: request.request_id,
+                next_cursor: None,
+                channels: Vec::new(),
+                underlying_mints: crate::ws::types::MintScope::All {},
+                quote_mints: crate::ws::types::MintScope::All {},
             };
-            request.cursor = cursor;
-            request.request_id = Uuid::new_v4();
-        }
+            let mut continuation = crate::paging::Continuation::default();
+            loop {
+                write_message(
+                    client,
+                    config,
+                    &ClientMessage::GetSubscriptions(request.clone()),
+                )
+                .await
+                .map_err(|error| SessionFailure::Retryable(error.to_string()))?;
+                let page = wait_for_subscriptions(client, inbound, request.request_id).await?;
+                use crate::ws::maker::PagedRequest;
+                GetSubscriptionsMessage::append(&mut actual, page);
+                let Some(cursor) = continuation
+                    .advance(actual.next_cursor.as_deref())
+                    .map_err(|error| SessionFailure::Retryable(error.to_string()))?
+                else {
+                    break;
+                };
+                request.cursor = cursor;
+                request.request_id = Uuid::new_v4();
+            }
 
-        step.enter(1);
-        let recovery = subscriptions.recovery(&actual);
-        recover_subscriptions(client, config, inbound, recovery).await?;
-    }
-
-    if config.endpoint == MakerWsEndpoint::Vault {
-        step.enter(1);
-    }
-    if config.endpoint == MakerWsEndpoint::Vault && subscriptions.wants_vault_feed() {
-        let mut recovery = subscriptions.recovery(&SubscriptionsMessage {
-            request_id: Uuid::new_v4(),
-            next_cursor: None,
-            channels: Vec::new(),
-            underlying_mints: vec![],
-            quote_mints: vec![],
-        });
-        if let Some(subscribe) = &mut recovery.subscribe {
-            subscribe.underlying_mints = Vec::new();
-            subscribe.quote_mints = Vec::new();
+            step.enter(1);
+            let recovery = subscriptions.recovery(&actual);
+            recover_subscriptions(client, config, inbound, recovery).await?;
         }
-        recover_subscriptions(client, config, inbound, recovery).await?;
-    }
-    if config.endpoint == MakerWsEndpoint::Vault && !subscriptions.wants_vault_feed() {
-        let request_id = Uuid::new_v4();
-        write_message(
-            client,
-            config,
-            &ClientMessage::Unsubscribe(crate::ws::types::UnsubscribeData {
-                request_id,
-                channels: vec![crate::ws::types::WsChannel::Vaults],
-            }),
-        )
-        .await
-        .map_err(|error| SessionFailure::Retryable(error.to_string()))?;
-        wait_for_unsubscribe_ack(client, inbound, request_id).await?;
+        MakerWsEndpoint::Vault => {
+            step.enter(1);
+            if subscriptions.wants_vault_feed() {
+                let mut recovery = subscriptions.recovery(&SubscriptionsMessage {
+                    request_id: Uuid::new_v4(),
+                    next_cursor: None,
+                    channels: Vec::new(),
+                    underlying_mints: crate::ws::types::MintScope::All {},
+                    quote_mints: crate::ws::types::MintScope::All {},
+                });
+                if let Some(subscribe) = &mut recovery.subscribe {
+                    subscribe.underlying_mints = crate::ws::types::MintScope::All {};
+                    subscribe.quote_mints = crate::ws::types::MintScope::All {};
+                }
+                recover_subscriptions(client, config, inbound, recovery).await?;
+            } else {
+                let request_id = Uuid::new_v4();
+                write_message(
+                    client,
+                    config,
+                    &ClientMessage::Unsubscribe(crate::ws::types::UnsubscribeData {
+                        request_id,
+                        channels: vec![crate::ws::types::WsChannel::Vaults],
+                    }),
+                )
+                .await
+                .map_err(|error| SessionFailure::Retryable(error.to_string()))?;
+                wait_for_unsubscribe_ack(client, inbound, request_id).await?;
+            }
+        }
+        MakerWsEndpoint::Data => {}
     }
     step.enter(2);
-    let reads = match config.endpoint {
+    let mut reads = match config.endpoint {
         MakerWsEndpoint::Quote => quote_reads(),
         MakerWsEndpoint::Data => vec![mm_summary_read()],
         MakerWsEndpoint::Vault => {
@@ -130,11 +131,13 @@ pub(super) async fn establish(
                     request_id: Uuid::new_v4(),
                     market_pda: crate::ws::types::QueryFilter::All {},
                     underlying_mint: crate::ws::types::QueryFilter::All {},
-                    status: vec![
-                        crate::ws::types::PositionStatus::Open,
-                        crate::ws::types::PositionStatus::Funded,
-                    ],
-                    min_expiry_ts: crate::ws::types::TimeBound::Unbounded {},
+                    status: crate::ws::types::QueryFilter::Only {
+                        value: vec![
+                            crate::ws::types::PositionStatus::Open,
+                            crate::ws::types::PositionStatus::Funded,
+                        ],
+                    },
+                    min_expiry_ts: None,
                 }),
             ];
             if auth
@@ -148,6 +151,9 @@ pub(super) async fn establish(
             reads
         }
     };
+    if config.endpoint != MakerWsEndpoint::Data {
+        reads.push(tokens_read());
+    }
     for message in &reads {
         write_message(client, config, message)
             .await
@@ -171,6 +177,15 @@ fn quote_reads() -> Vec<ClientMessage> {
             cursor: Cursor::Start {},
         }),
     ]
+}
+
+/// Warms the token cache `bind_rfq` reads, so the first RFQ on a mint does not wait on it.
+fn tokens_read() -> ClientMessage {
+    ClientMessage::GetTokens(GetTokensMessage {
+        request_id: Uuid::new_v4(),
+        limit: crate::paging::MAX_PAGE_SIZE,
+        cursor: Cursor::Start {},
+    })
 }
 
 fn mm_summary_read() -> ClientMessage {
@@ -425,8 +440,10 @@ fn reconciliation_pages(
                 request_id: Uuid::new_v4(),
                 market_pda: QueryFilter::All {},
                 underlying_mint: QueryFilter::All {},
-                status: vec![PositionStatus::Open, PositionStatus::Funded],
-                min_expiry_ts: TimeBound::Unbounded {},
+                status: QueryFilter::Only {
+                    value: vec![PositionStatus::Open, PositionStatus::Funded],
+                },
+                min_expiry_ts: None,
                 limit: crate::paging::MAX_PAGE_SIZE,
                 cursor: Cursor::Start {},
             }));

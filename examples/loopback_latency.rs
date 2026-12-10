@@ -70,11 +70,23 @@ async fn authenticate_peer(socket: &mut Socket) {
             min_quote_validity_seconds: 60,
             settlement_buffer_seconds: 50,
             rate_limits: acta_maker_sdk::ws::types::WsRateLimits {
-                connection: acta_maker_sdk::ws::types::RateLimit::Unlimited,
-                wallet: acta_maker_sdk::ws::types::RateLimit::Unlimited,
-                rfqs: acta_maker_sdk::ws::types::RateLimit::Unlimited,
-                queries: acta_maker_sdk::ws::types::RateLimit::Unlimited,
-                liquidity_provider: acta_maker_sdk::ws::types::ProviderRateLimit::NotApplicable,
+                connection: acta_maker_sdk::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                wallet: acta_maker_sdk::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                rfqs: acta_maker_sdk::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                queries: acta_maker_sdk::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                liquidity_provider: None,
             },
         }),
     )
@@ -116,8 +128,8 @@ async fn authenticate_peer(socket: &mut Socket) {
                     next_cursor: None,
                     request_id: m.request_id,
                     channels: vec![],
-                    underlying_mints: vec![],
-                    quote_mints: vec![],
+                    underlying_mints: MintScope::All {},
+                    quote_mints: MintScope::All {},
                 })
             }
             ClientMessage::Subscribe(m) => {
@@ -198,7 +210,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 state: QuoteState::Live {
                     rfq_version: acta_maker_sdk::RfqVersion::new(1),
                     is_best: true,
-                    best_price: acta_maker_sdk::ws::types::QuotedPrice::None,
+                    best_price: None,
                 },
             });
             next_send += INBOUND_PACING;

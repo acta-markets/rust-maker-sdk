@@ -215,8 +215,6 @@ fn run_with_quote(
     let mut addresses: Vec<_> = (1..200).map(key).collect();
     addresses.extend([
         manager.addresses.vault,
-        manager.addresses.policy,
-        manager.addresses.delegate,
         manager.addresses.global_config,
         manager.addresses.swap_venues,
         manager.addresses.manager_stake_ata,
@@ -251,15 +249,11 @@ fn run_with_quote(
     Router {
         manager: &manager,
         account: &account,
-        main: &routes[0],
-        second: &routes[1],
-        staging: &routes[2],
         registry: &registry,
         market: &m,
         sy: &sy,
         core: &core,
         tables: &tables,
-        shard: 0,
         now,
         valid_until: now + 60,
         base_program: TOKEN_PROGRAM_ID,
@@ -426,9 +420,10 @@ fn funding_current_cycle_held_itm_only() {
     vault.active_expiry = 200;
     vault.phase = VaultPhase::Active;
     let market = MarketInfo {
+        seeds: crate::chain::MarketSeeds::Expiry,
         settlement_price: 0,
         expiry_ts: 200,
-        is_put: false,
+        position_types: 0b1111,
         is_finalized: false,
         underlying_mint: vault.second_mint,
         quote_mint: vault.main_mint,
@@ -438,10 +433,8 @@ fn funding_current_cycle_held_itm_only() {
         quote_decimals: Decimals::new(6),
     };
     let mut position = PositionInfo {
-        terms: crate::OptionTerms::CoveredCall {
-            strike: crate::Strike::new(100_000_000_000),
-        },
-        side: crate::TakerSide::Sell,
+        terms: crate::terms::ChainTerms::physical(false, 100_000_000_000),
+        taker_is_holder: false,
         flags: 0,
         flags2: 0,
         flags3: 0,

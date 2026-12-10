@@ -4,17 +4,11 @@ use std::time::Duration;
 use solana_pubkey::Pubkey;
 use uuid::Uuid;
 
-use crate::chain::vault::{
-    ComputeBudgetBounds, Counterparty, VaultManager, VaultOpenTerms, VaultSpreadTerms,
-    VaultTradeTerms,
-};
+use crate::chain::vault::{ComputeBudgetBounds, Counterparty, VaultManager, VaultTradeTerms};
 use crate::chain::{ChainClient, ChainError, MarketInfo};
-use crate::spreads::{SpreadError, SpreadType};
+use crate::terms::Terms;
 use crate::types::ids::OrderId;
-use crate::types::{
-    OptionTerms, Quantity, RfqAvailableAgainReason, RfqCloseReason, Strike, TakerSide,
-    TimeoutSeconds,
-};
+use crate::types::{Quantity, RfqAvailableAgainReason, RfqCloseReason, TimeoutSeconds};
 use crate::ws::managed::ManagedReceiveError;
 use crate::ws::types::{
     AcceptQuoteMessage, ClientMessage, Delivery, OrderState, QuoteReceivedMessage,
@@ -25,16 +19,15 @@ use super::client::{VaultOperatorClient, VaultRequestError};
 use super::gate::SendGate;
 use super::tx::VaultTxError;
 
-/// An option or cash spread the vault trades as taker through an RFQ: on `Sell` it writes
-/// (`OPEN_AS_WRITER`), on `Buy` it holds and pays the premium from its quote leg
-/// (`BUY_FROM_MAKERS`).
+/// A physical option, collar or cash structure the vault trades as taker through an RFQ: when it
+/// writes (`OPEN_AS_WRITER`) or holds and pays from its quote leg (`BUY_FROM_MAKERS`) follows from
+/// the package and the quote's price.
 #[derive(Debug, Clone)]
 pub struct VaultTrade {
-    pub side: TakerSide,
     pub market_pda: Pubkey,
     pub market: MarketInfo,
-    /// Put products (cash-secured put, put spread) need a put market.
-    pub terms: OptionTerms,
+    /// The package the vault gets; put-only packages need the put market.
+    pub terms: Terms,
     pub quantity: Quantity,
     pub rfq_timeout: TimeoutSeconds,
     /// Bounds quote collection with `take`, and then serving plus `vault`, verification
@@ -48,49 +41,18 @@ impl VaultTrade {
     pub(super) fn signed_terms(
         &self,
         quote: &QuoteReceivedMessage,
-    ) -> Result<VaultOpenTerms, ChainError> {
-        let market = &self.market;
-        let spread = |kind, lower_strike: Strike, upper_strike: Strike| {
-            VaultOpenTerms::Spread(VaultSpreadTerms {
-                underlying_mint: market.underlying_mint,
-                quote_mint: market.quote_mint,
-                expiry_ts: market.expiry_ts,
-                kind,
-                side: quote.side,
-                lower_strike: lower_strike.value(),
-                upper_strike: upper_strike.value(),
-                quantity: self.quantity.value(),
-                price: quote.price.value(),
-                valid_until: quote.valid_until.as_unix_seconds(),
-                nonce: quote.nonce.value(),
-            })
-        };
-        Ok(match self.terms {
-            OptionTerms::CashPut { strike } => {
-                spread(SpreadType::PutSpread, Strike::new(0), strike)
-            }
-            OptionTerms::CoveredCall { strike } | OptionTerms::CashSecuredPut { strike } => {
-                VaultOpenTerms::Physical(VaultTradeTerms {
-                    underlying_mint: market.underlying_mint,
-                    quote_mint: market.quote_mint,
-                    expiry_ts: market.expiry_ts,
-                    is_put: market.is_put,
-                    side: quote.side,
-                    strike: strike.value(),
-                    quantity: self.quantity.value(),
-                    price: quote.price.value(),
-                    valid_until: quote.valid_until.as_unix_seconds(),
-                    nonce: quote.nonce.value(),
-                })
-            }
-            OptionTerms::CallSpread {
-                lower_strike,
-                upper_strike,
-            } => spread(SpreadType::CallSpread, lower_strike, upper_strike),
-            OptionTerms::PutSpread {
-                lower_strike,
-                upper_strike,
-            } => spread(SpreadType::PutSpread, lower_strike, upper_strike),
+    ) -> Result<VaultTradeTerms, ChainError> {
+        let open = self.terms.open(quote.price)?;
+        Ok(VaultTradeTerms {
+            underlying_mint: self.market.underlying_mint,
+            quote_mint: self.market.quote_mint,
+            expiry_ts: self.market.expiry_ts,
+            terms: open.chain,
+            taker_is_holder: open.taker_is_holder,
+            quantity: self.quantity.value(),
+            price: open.price,
+            valid_until: quote.valid_until.as_unix_seconds(),
+            nonce: quote.nonce.value(),
         })
     }
 }
@@ -151,10 +113,9 @@ pub enum TradeStage {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum TradeError<E> {
+    /// Not the program's market for the package.
     #[error("market_pda is not the program's market for these terms")]
     Market,
-    #[error("spread terms: {0}")]
-    Spread(SpreadError),
     #[error("trade desk: {0}")]
     Desk(E),
     #[error("{stage:?} failed")]
@@ -171,7 +132,7 @@ pub enum TradeError<E> {
     Unserved,
     /// The server failed the accepted order before serving it.
     #[error("the accepted order failed: {0}")]
-    OrderFailed(String),
+    OrderFailed(crate::ws::types::OrderFailure),
     /// The selection fell back and the RFQ is open again.
     #[error("the RFQ became available again: {0}")]
     Released(RfqAvailableAgainReason),
@@ -225,28 +186,18 @@ impl VaultOperatorClient {
             &market.underlying_mint,
             &market.quote_mint,
             market.expiry_ts,
-            market.is_put,
         );
-        if canonical != trade.market_pda || trade.terms.position_type().is_put() != market.is_put {
+        if canonical != trade.market_pda {
             return Err(TradeError::Market);
         }
-        if let Some(upper) = trade.terms.upper_strike() {
-            let product = trade.terms.position_type();
-            if product != crate::PositionType::CashPut && trade.terms.strike().value() == 0 {
-                return Err(TradeError::Spread(SpreadError::InvalidStrikes));
-            }
-            crate::spreads::validate_strikes(
-                SpreadType::try_from(u8::from(trade.terms.to_chain().position_type()))
-                    .map_err(TradeError::Spread)?,
-                trade.terms.to_chain().strike().value(),
-                upper.value(),
-            )
-            .map_err(TradeError::Spread)?;
-        }
-        let buy = trade.side.is_taker_buy();
-        if self
-            .permissions()
-            .is_some_and(|p| !if buy { p.can_buy() } else { p.can_sell() })
+        let permitted = |holds: bool| {
+            self.permissions()
+                .is_none_or(|p| if holds { p.can_buy() } else { p.can_sell() })
+        };
+        if trade
+            .terms
+            .taker_holds()
+            .is_some_and(|holds| !permitted(holds))
         {
             return Err(TradeError::Rejected {
                 stage: TradeStage::Request,
@@ -264,7 +215,6 @@ impl VaultOperatorClient {
                     trade.market_pda.to_bytes(),
                 )),
                 terms: trade.terms,
-                side: trade.side,
                 quantity: trade.quantity,
                 timeout_seconds: trade.rfq_timeout,
             }),
@@ -296,7 +246,10 @@ impl VaultOperatorClient {
                 ServerMessage::QuoteReceived(quote) if taken.is_none() => {
                     if Some(quote.rfq_id) == rfq_id
                         && quote.terms == trade.terms
-                        && quote.side == trade.side
+                        && trade
+                            .terms
+                            .open(quote.price)
+                            .is_ok_and(|open| permitted(open.taker_is_holder))
                         && tokio::time::timeout_at(deadline, desk.take(quote))
                             .await
                             .map_err(|_| TradeError::TimedOut(TradeStage::Take))?
@@ -381,7 +334,7 @@ impl VaultOperatorClient {
         let (submit, participant_signature) = self
             .verify_and_sign_sponsored_tx_with_participant_signature(
                 served,
-                &counterparty.open(&vault, keeper, trade.side, trade.signed_terms(quote)?),
+                &counterparty.open(&vault, keeper, trade.signed_terms(quote)?),
                 &tables,
                 trade.bounds,
             )?;

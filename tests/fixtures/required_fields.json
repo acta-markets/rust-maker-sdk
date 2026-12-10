@@ -12,28 +12,22 @@
         "settlement_buffer_seconds": 90,
         "rate_limits": {
           "connection": {
-            "type": "bucket",
             "per_second": 30,
             "burst": 60
           },
           "wallet": {
-            "type": "bucket",
             "per_second": 50,
             "burst": 100
           },
           "rfqs": {
-            "type": "bucket",
             "per_second": 10,
             "burst": 20
           },
           "queries": {
-            "type": "bucket",
             "per_second": 20,
             "burst": 40
           },
-          "liquidity_provider": {
-            "type": "not_applicable"
-          }
+          "liquidity_provider": null
         }
       }
     }
@@ -52,32 +46,80 @@
     }
   },
   {
-    "field": "sent_at_ms",
+    "field": "sent_at",
     "message": {
       "type": "RfqBroadcast",
       "data": {
         "rfq_id": "00000000-0000-0000-0000-000000000001",
         "market_descriptor": {
-          "chain_id": 0,
           "program_id": "2PEfSGdYo17syw6vewKJceXbKHV481KWjXbo1x6g9E9D",
           "market_pda": "7eaSCSQv2PN6eFnRhv8ozsYN89yoPY7GKZUVa7DSDfqs",
           "underlying_mint": "opdhLMLuFCTUEq3YCwdtgqfuhtMqdkHBsJf6YrHfUFF",
           "quote_mint": "Aa8SVbHR7yKKA6Zq2M2Yw9jGvNsZkMD6QKwCCCR7vgeA",
-          "expiry_ts": 1700000000,
-          "is_put": false,
-          "collateral_mint": "48UTVdfmJax7bRvUZK4PwPYFmRz4PPU4PzJez1e26baD",
-          "settlement_mint": "HWKURC2rEgX95mP3DiGiGZcSeHYwJCwPMwPPy7TViv4"
+          "expiry_ts": 1700000000
         },
         "terms": {
-          "type": "covered_call",
-          "strike": "100"
+          "settlement": "physical",
+          "legs": [
+            {
+              "kind": "call",
+              "strike": "100",
+              "ratio": -1
+            }
+          ]
         },
-        "side": "sell",
         "quantity": "10",
         "expires_at": 1700000000,
         "taker_owner": "GKwe8PT8YLdJiztcH7TpVkf7GVHFtHu4tNW9x5woDp6T",
-        "order_options": [],
-        "sent_at_ms": 1700000000123
+        "order_options": {
+          "type": "ladder",
+          "strikes": [
+            "100"
+          ]
+        },
+        "deal": {
+          "type": "regular"
+        },
+        "sent_at": 1700000000
+      }
+    }
+  },
+  {
+    "field": "deal",
+    "message": {
+      "type": "RfqBroadcast",
+      "data": {
+        "rfq_id": "00000000-0000-0000-0000-000000000001",
+        "market_descriptor": {
+          "program_id": "2PEfSGdYo17syw6vewKJceXbKHV481KWjXbo1x6g9E9D",
+          "market_pda": "7eaSCSQv2PN6eFnRhv8ozsYN89yoPY7GKZUVa7DSDfqs",
+          "underlying_mint": "opdhLMLuFCTUEq3YCwdtgqfuhtMqdkHBsJf6YrHfUFF",
+          "quote_mint": "Aa8SVbHR7yKKA6Zq2M2Yw9jGvNsZkMD6QKwCCCR7vgeA",
+          "expiry_ts": 1700000000
+        },
+        "terms": {
+          "settlement": "physical",
+          "legs": [
+            {
+              "kind": "call",
+              "strike": "100",
+              "ratio": -1
+            }
+          ]
+        },
+        "quantity": "10",
+        "expires_at": 1700000000,
+        "taker_owner": "GKwe8PT8YLdJiztcH7TpVkf7GVHFtHu4tNW9x5woDp6T",
+        "order_options": {
+          "type": "ladder",
+          "strikes": [
+            "100"
+          ]
+        },
+        "deal": {
+          "type": "regular"
+        },
+        "sent_at": 1700000000
       }
     }
   },
@@ -93,14 +135,19 @@
         "market_pda": "7eaSCSQv2PN6eFnRhv8ozsYN89yoPY7GKZUVa7DSDfqs",
         "maker_pda": "A87ysNWAmmqQHafLSQGbYSLhtcV3BjXctR88EWuSobGP",
         "taker_owner": "5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84",
-        "terms": {
-          "type": "covered_call",
-          "strike": "100"
-        },
-        "side": "sell",
         "quantity": "10",
-        "price": "1",
-        "order_id": "0101010101010101010101010101010101010101010101010101010101010101"
+        "order_id": "0101010101010101010101010101010101010101010101010101010101010101",
+        "terms": {
+          "settlement": "physical",
+          "legs": [
+            {
+              "kind": "call",
+              "strike": "100",
+              "ratio": -1
+            }
+          ]
+        },
+        "premium_atoms": "-1"
       }
     }
   },
@@ -116,8 +163,7 @@
         "market_pda": "7eaSCSQv2PN6eFnRhv8ozsYN89yoPY7GKZUVa7DSDfqs",
         "underlying_mint": "opdhLMLuFCTUEq3YCwdtgqfuhtMqdkHBsJf6YrHfUFF",
         "quote_mint": "Aa8SVbHR7yKKA6Zq2M2Yw9jGvNsZkMD6QKwCCCR7vgeA",
-        "expiry_ts": 1700000000,
-        "is_put": false
+        "expiry_ts": 1700000000
       }
     }
   },
@@ -188,12 +234,17 @@
           "rfq_version": 4,
           "market_pda": "7eaSCSQv2PN6eFnRhv8ozsYN89yoPY7GKZUVa7DSDfqs",
           "terms": {
-            "type": "covered_call",
-            "strike": "100"
+            "settlement": "physical",
+            "legs": [
+              {
+                "kind": "call",
+                "strike": "100",
+                "ratio": -1
+              }
+            ]
           },
-          "side": "sell",
           "taker_owner": "GKwe8PT8YLdJiztcH7TpVkf7GVHFtHu4tNW9x5woDp6T",
-          "price": "1",
+          "price": "-1",
           "quantity": "10",
           "position_pda": "2PEfSGdYo17syw6vewKJceXbKHV481KWjXbo1x6g9E9D",
           "transaction_signature": "sig",
@@ -214,12 +265,17 @@
           "rfq_version": 4,
           "market_pda": "7eaSCSQv2PN6eFnRhv8ozsYN89yoPY7GKZUVa7DSDfqs",
           "terms": {
-            "type": "covered_call",
-            "strike": "100"
+            "settlement": "physical",
+            "legs": [
+              {
+                "kind": "call",
+                "strike": "100",
+                "ratio": -1
+              }
+            ]
           },
-          "side": "sell",
           "taker_owner": "GKwe8PT8YLdJiztcH7TpVkf7GVHFtHu4tNW9x5woDp6T",
-          "price": "1",
+          "price": "-1",
           "quantity": "10",
           "position_pda": "2PEfSGdYo17syw6vewKJceXbKHV481KWjXbo1x6g9E9D",
           "transaction_signature": "sig",

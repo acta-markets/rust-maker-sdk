@@ -8,7 +8,7 @@ pub enum ChainError {
     #[error("taker_buy_unsupported")]
     TakerBuyUnsupported,
     #[error(transparent)]
-    Spread(#[from] crate::spreads::SpreadError),
+    Terms(#[from] crate::terms::TermsError),
     #[cfg(feature = "chain-rpc")]
     #[error(transparent)]
     Rpc(#[from] solana_rpc_client::api::client_error::Error),

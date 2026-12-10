@@ -4,6 +4,7 @@ use rust_decimal::Decimal;
 
 use super::PRICE_SCALE;
 use super::ids::{Decimals, Price, Quantity, Strike};
+use crate::terms::{Rounding, SignedPrice};
 
 const PRICE_DECIMALS: u32 = 9;
 
@@ -34,6 +35,24 @@ impl Price {
     #[must_use]
     pub fn from_decimal_floor(value: Decimal) -> Option<Self> {
         floor_atoms(value, Decimal::from(PRICE_SCALE)).map(Self::new)
+    }
+}
+
+impl SignedPrice {
+    #[must_use]
+    pub fn to_decimal(self) -> Decimal {
+        Decimal::from_i128_with_scale(i128::from(self.0), PRICE_DECIMALS)
+    }
+
+    /// Quote tokens per underlying token on the 1e-9 grid, rounded toward `rounding`.
+    #[must_use]
+    pub fn from_decimal(value: Decimal, rounding: Rounding) -> Option<Self> {
+        let scaled = value.checked_mul(Decimal::from(PRICE_SCALE))?;
+        let units = match rounding {
+            Rounding::Floor => scaled.floor(),
+            Rounding::Ceil => scaled.ceil(),
+        };
+        i64::try_from(units).ok().map(Self)
     }
 }
 

@@ -6,28 +6,31 @@
       "order_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
       "role": "writer",
       "market_pda": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
-      "position_type": "cash_secured_put",
-      "strike": "150000000000",
-      "product": {
-        "type": "physical"
+      "terms": {
+        "settlement": "physical",
+        "legs": [
+          {
+            "kind": "put",
+            "strike": "150000000000",
+            "ratio": -1
+          }
+        ]
       },
-      "quantity": "2000000000",
-      "net_premium": "12500000",
-      "counterparty_owner": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-      "funded_amount": {
-        "type": "available",
+      "collateral": {
+        "type": "quote",
         "atoms": "300000000"
       },
+      "quantity": "2000000000",
+      "premium_atoms": "-12500000",
+      "counterparty_owner": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+      "funded_amount": "300000000",
       "status": "funded",
       "close": {
         "type": "open"
       },
       "created_at": 10,
       "acquired_at": 11,
-      "transaction": {
-        "type": "known",
-        "signature": "sig"
-      }
+      "transaction_signature": "sig"
     },
     {
       "vault_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
@@ -35,32 +38,40 @@
       "order_id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
       "role": "holder",
       "market_pda": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
-      "position_type": "cash_put",
-      "strike": "900",
-      "product": {
-        "type": "spread",
-        "upper_strike": "900",
-        "collateral": "20"
+      "terms": {
+        "settlement": "cash",
+        "legs": [
+          {
+            "kind": "put",
+            "strike": "900",
+            "ratio": 1
+          }
+        ]
+      },
+      "collateral": {
+        "type": "quote",
+        "atoms": "0"
       },
       "quantity": "5",
-      "net_premium": "7",
+      "premium_atoms": "7",
       "counterparty_owner": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-      "funded_amount": {
-        "type": "available",
-        "atoms": "8"
-      },
+      "funded_amount": "8",
       "status": "settled",
       "close": {
-        "type": "closed",
+        "type": "settled",
         "closed_at": 12,
-        "is_otm": true
+        "settlement": {
+          "type": "cash",
+          "settlement_price": "950",
+          "received": {
+            "underlying": "0",
+            "quote": "14"
+          }
+        }
       },
       "created_at": 10,
       "acquired_at": 11,
-      "transaction": {
-        "type": "known",
-        "signature": "sig"
-      }
+      "transaction_signature": "sig"
     }
   ],
   "next_cursor": "412:3:1:7cVfgArCheMR6Cs4t6vz5rfnqd56vZq4ndaBrY5xkxXy"

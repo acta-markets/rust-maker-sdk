@@ -133,7 +133,7 @@ async fn native_funding_batches_only_the_required_accounts() {
     pos_data[104..112].copy_from_slice(&1_000_000_000u64.to_le_bytes());
     pos_data[112..120].copy_from_slice(&100u64.to_le_bytes());
     let mut market_data = vec![0; 416];
-    market_data[0..5].copy_from_slice(&[4, 1, 0, 9, 9]);
+    market_data[0..7].copy_from_slice(&[4, 2, 0, 9, 9, 0, 0b1111]);
     market_data[32..64].copy_from_slice(underlying.as_ref());
     market_data[64..96].copy_from_slice(NATIVE_MINT.as_ref());
     market_data[96..128].copy_from_slice(TOKEN_PROGRAM_ID.as_ref());
@@ -253,7 +253,7 @@ async fn native_funding_batches_only_the_required_accounts() {
                 holder: maker,
                 position_pda: position,
                 market_pda: market,
-                position_type: 0,
+                position_type: crate::terms::PositionType::CoveredCall,
                 underlying_mint: underlying,
                 quote_mint: NATIVE_MINT,
                 underlying_token_program_id: TOKEN_PROGRAM_ID,

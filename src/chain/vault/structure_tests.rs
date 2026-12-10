@@ -2,16 +2,17 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};
 use solana_hash::Hash;
-use solana_instruction::Instruction;
+use solana_instruction::{AccountMeta, Instruction};
 use solana_message::{VersionedMessage, v0};
 use solana_pubkey::Pubkey;
 use std::collections::HashSet;
 
+use super::manager::VaultIx;
 use super::served::create_ata_idempotent;
 use super::*;
 use crate::chain::ix::{TOKEN_PROGRAM_ID, derive_associated_token_address as ata};
 use crate::orders::{BytesSigner, SignerLike};
-use crate::spreads::SpreadType;
+use crate::terms::{ChainTerms, Leg, LegKind, Payer, Terms};
 use crate::types::{OrderId, TakerSide};
 use crate::ws::types::SponsoredTxToSignData;
 
@@ -42,6 +43,7 @@ fn lookup_table_for_open(
         open.addresses.position,
         open.addresses.collateral_ata,
     ]);
+    static_keys.extend(open.addresses.collar_quote_ata);
     for instruction in instructions {
         static_keys.insert(instruction.program_id);
         static_keys.extend(
@@ -80,16 +82,41 @@ fn manager(vault_id: u8) -> VaultManager {
     .unwrap()
 }
 
+/// A call or put spread from the holder's side.
+fn spread(put: bool, lower: u64, upper: u64) -> ChainTerms {
+    let legs = if put {
+        [
+            Leg::new(LegKind::Put, lower, -1),
+            Leg::new(LegKind::Put, upper, 1),
+        ]
+    } else {
+        [
+            Leg::new(LegKind::Call, lower, 1),
+            Leg::new(LegKind::Call, upper, -1),
+        ]
+    };
+    ChainTerms::cash(&Terms::cash(&legs).unwrap(), Payer::Holder).unwrap()
+}
+
+/// The spread's strikes moved by `lower` and `upper`.
+fn shifted(terms: ChainTerms, lower: u64, upper: u64) -> ChainTerms {
+    let legs = terms.side(true).unwrap();
+    let [a, b] = legs.legs() else { unreachable!() };
+    spread(
+        a.kind == LegKind::Put,
+        a.strike.value() + lower,
+        b.strike.value() + upper,
+    )
+}
+
 /// Underlying is the vault's main mint, so its quote leg is `second`.
-fn terms(kind: SpreadType) -> VaultSpreadTerms {
-    VaultSpreadTerms {
+fn terms(put: bool) -> VaultTradeTerms {
+    VaultTradeTerms {
         underlying_mint: key(3),
         quote_mint: key(4),
         expiry_ts: 100,
-        kind,
-        side: TakerSide::Sell,
-        lower_strike: 100,
-        upper_strike: 120,
+        taker_is_holder: false,
+        terms: spread(put, 100, 120),
         quantity: 20,
         price: 5,
         valid_until: 90,
@@ -98,34 +125,79 @@ fn terms(kind: SpreadType) -> VaultSpreadTerms {
 }
 
 #[test]
+fn one_trade_type_picks_the_layout_and_order_id_by_position_type() {
+    let vault = manager(7);
+    let maker_owner = key(30);
+    for (chain, ix) in [
+        (
+            ChainTerms::physical(false, 100),
+            VaultIx::OpenPositionForVaultWriter,
+        ),
+        (
+            ChainTerms::physical(true, 100),
+            VaultIx::OpenPositionForVaultWriter,
+        ),
+        (
+            spread(false, 100, 120),
+            VaultIx::OpenStructureForVaultWriter,
+        ),
+    ] {
+        let trade = VaultTradeTerms {
+            terms: chain,
+            ..terms(false)
+        };
+        let open = vault
+            .open_position_as_writer(keeper(), maker_owner, &trade)
+            .unwrap();
+        assert_eq!(open.instruction.data[0], ix as u8);
+        let expected = crate::orders::compute_order_id(&crate::orders::OrderPreimageArgs {
+            program_id: crate::ACTA_PROGRAM_ID,
+            is_taker_buy: false,
+            terms: chain,
+            market: trade.market(&vault.args.program_id).to_bytes(),
+            quantity: trade.quantity,
+            gross_price: trade.price,
+            valid_until: trade.valid_until,
+            maker: maker_owner.to_bytes(),
+            taker: vault.addresses.vault.to_bytes(),
+            nonce: trade.nonce,
+        });
+        assert_eq!(open.order_id, expected);
+    }
+}
+
+#[test]
 fn a_wallet_buys_a_spread_the_vault_writes_with_holder_byte_one() {
     let vault = manager(7);
     let holder = key(20);
-    let sell = terms(SpreadType::CallSpread);
+    let sell = terms(false);
     assert!(
         vault
-            .open_spread_for_wallet_holder(keeper(), holder, &sell)
+            .open_position_for_wallet_holder(keeper(), holder, &sell)
             .is_err()
     );
-    let buy = VaultSpreadTerms {
-        side: TakerSide::Buy,
+    let buy = VaultTradeTerms {
+        taker_is_holder: true,
         ..sell
     };
-    assert!(vault.open_spread_as_writer(keeper(), key(9), &buy).is_err());
+    assert!(
+        vault
+            .open_position_as_writer(keeper(), key(9), &buy)
+            .is_err()
+    );
     let built = vault
-        .open_spread_for_wallet_holder(keeper(), holder, &buy)
+        .open_position_for_wallet_holder(keeper(), holder, &buy)
         .unwrap();
     let ix = &built.instruction;
-    assert_eq!((ix.data[0], ix.data.len(), ix.data[82]), (78, 83, 1));
+    assert_eq!((ix.data[0], ix.data.len(), ix.data[107]), (78, 108, 1));
     assert_eq!(
         built.order_id,
         buy.order_id(&vault.args.program_id, &vault.addresses.vault, &holder)
-            .unwrap()
     );
     assert!(ix.accounts[1].is_signer && ix.accounts[1].pubkey == holder);
-    assert!(!ix.accounts[7].is_signer && ix.accounts[7].pubkey == holder);
+    assert!(!ix.accounts[5].is_signer && ix.accounts[5].pubkey == holder);
     assert_eq!(
-        ix.accounts[8].pubkey,
+        ix.accounts[6].pubkey,
         crate::chain::ix::derive_associated_token_address(&holder, &key(4), &TOKEN_PROGRAM_ID)
     );
 }
@@ -134,64 +206,61 @@ fn a_wallet_buys_a_spread_the_vault_writes_with_holder_byte_one() {
 fn vault_spread_routes_use_spread_opcodes_layout_and_quote_leg_custody() {
     let vault = manager(7);
     let holder = manager(8);
-    for kind in [SpreadType::CallSpread, SpreadType::PutSpread] {
-        let terms = terms(kind);
+    for put in [false, true] {
+        let terms = terms(put);
         let quote_ata = |owner: &Pubkey| {
             crate::chain::ix::derive_associated_token_address(owner, &key(4), &TOKEN_PROGRAM_ID)
         };
         let taker = vault
-            .open_spread_as_writer(keeper(), key(9), &terms)
+            .open_position_as_writer(keeper(), key(9), &terms)
             .unwrap();
         assert_eq!(
             (
                 taker.instruction.data[0],
                 taker.instruction.data.len(),
-                taker.instruction.data[82]
+                taker.instruction.data[107]
             ),
-            (78, 83, 0)
+            (78, 108, 0)
         );
-        assert_eq!(taker.instruction.data[1], kind as u8);
-        assert_eq!(&taker.instruction.data[74..82], &120u64.to_le_bytes());
-        assert_eq!(taker.instruction.accounts.len(), 23);
+        assert_eq!(&taker.instruction.data[65..106], terms.terms.legs_bytes());
+        assert_eq!(taker.instruction.accounts.len(), 21);
         assert_eq!(
             taker.addresses.collateral_ata,
             quote_ata(&taker.addresses.position)
         );
         assert_eq!(
             taker.order_id,
-            terms
-                .order_id(&vault.args.program_id, &key(9), &vault.addresses.vault)
-                .unwrap()
+            terms.order_id(&vault.args.program_id, &key(9), &vault.addresses.vault)
         );
         let maker = vault
-            .open_spread_as_holder(keeper(), key(9), &terms)
+            .open_position_as_holder(keeper(), key(9), &terms)
             .unwrap();
         assert_eq!(
             (maker.instruction.data[0], maker.instruction.accounts.len()),
-            (79, 22)
+            (79, 20)
         );
         assert_eq!(
-            maker.instruction.accounts[5].pubkey,
+            maker.instruction.accounts[3].pubkey,
             vault.addresses.vault_second_ata
         );
         let dual = vault
-            .open_spread_with_vault_holder(keeper(), &holder, &terms)
+            .open_position_with_vault_holder(keeper(), &holder, &terms)
             .unwrap();
         assert_eq!(
             (dual.instruction.data[0], dual.instruction.accounts.len()),
-            (80, 27)
+            (80, 23)
         );
         assert_eq!(
-            dual.instruction.accounts[10].pubkey,
+            dual.instruction.accounts[6].pubkey,
             holder.addresses.vault_second_ata
         );
-        let moved = VaultSpreadTerms {
-            upper_strike: 121,
+        let moved = VaultTradeTerms {
+            terms: shifted(terms.terms, 0, 1),
             ..terms
         };
         assert_ne!(
             vault
-                .open_spread_as_writer(keeper(), key(9), &moved)
+                .open_position_as_writer(keeper(), key(9), &moved)
                 .unwrap()
                 .order_id,
             taker.order_id
@@ -199,24 +268,28 @@ fn vault_spread_routes_use_spread_opcodes_layout_and_quote_leg_custody() {
     }
     assert!(
         vault
-            .open_spread_with_vault_holder(keeper(), &vault, &terms(SpreadType::CallSpread))
+            .open_position_with_vault_holder(keeper(), &vault, &terms(false))
             .is_err()
     );
     for bad in [
-        VaultSpreadTerms {
+        VaultTradeTerms {
             price: 20,
-            ..terms(SpreadType::CallSpread)
+            ..terms(false)
         },
-        VaultSpreadTerms {
-            side: TakerSide::Buy,
-            ..terms(SpreadType::CallSpread)
+        VaultTradeTerms {
+            taker_is_holder: true,
+            ..terms(false)
         },
-        VaultSpreadTerms {
+        VaultTradeTerms {
             quote_mint: key(6),
-            ..terms(SpreadType::CallSpread)
+            ..terms(false)
         },
     ] {
-        assert!(vault.open_spread_as_holder(keeper(), key(9), &bad).is_err());
+        assert!(
+            vault
+                .open_position_as_holder(keeper(), key(9), &bad)
+                .is_err()
+        );
     }
 }
 
@@ -291,20 +364,28 @@ pub(crate) fn compile_with_tables(
 }
 
 /// The shared vector's terms on the test vaults' pair, and its preimage.
-fn vector_terms(name: &str) -> (VaultSpreadTerms, Vec<u8>) {
+fn vector_terms(name: &str) -> (VaultTradeTerms, Vec<u8>) {
     let vectors: Vec<serde_json::Value> = serde_json::from_str(ORDER_VECTORS).unwrap();
     let vector = vectors.iter().find(|v| v["name"] == name).unwrap();
     let a = &vector["args"];
     let n = |field: &str| a[field].as_str().unwrap().parse::<u64>().unwrap();
-    let terms = VaultSpreadTerms {
+    let legs = hex::decode(a["legs"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let terms = VaultTradeTerms {
         underlying_mint: key(3),
         quote_mint: key(4),
         expiry_ts: 1_000,
-        kind: SpreadType::try_from(u8::try_from(a["position_type"].as_u64().unwrap()).unwrap())
-            .unwrap(),
-        side: serde_json::from_value(a["side"].clone()).unwrap(),
-        lower_strike: n("strike"),
-        upper_strike: n("upper_strike"),
+        taker_is_holder: serde_json::from_value::<TakerSide>(a["side"].clone()).unwrap()
+            == TakerSide::Buy,
+        terms: ChainTerms::from_chain(
+            a["position_type"].as_u64().unwrap() as u8,
+            0,
+            legs,
+            a["payer"].as_u64().unwrap() as u8,
+        )
+        .unwrap(),
         quantity: n("quantity"),
         price: n("gross_price"),
         valid_until: n("valid_until"),
@@ -373,16 +454,13 @@ fn served_vault_spread_sales_verify_under_the_shared_order_layout() {
     let program = writer.args.program_id;
     let maker_owner = key(9);
     let keeper = keeper();
-    for (name, kind) in [
-        ("spread_call", SpreadType::CallSpread),
-        ("spread_put", SpreadType::PutSpread),
-    ] {
+    for name in ["structure_call_spread", "structure_put_spread"] {
         let (terms, preimage) = vector_terms(name);
-        assert_eq!((terms.kind, terms.side), (kind, TakerSide::Sell));
+        assert!(!terms.taker_is_holder);
         let market = terms.market(&program);
 
         let open = writer
-            .open_spread_as_writer(keeper, maker_owner, &terms)
+            .open_position_as_writer(keeper, maker_owner, &terms)
             .unwrap();
         assert_eq!(
             open.order_id,
@@ -399,13 +477,13 @@ fn served_vault_spread_sales_verify_under_the_shared_order_layout() {
             writer: &writer,
             maker_owner,
             maker_quote_signer: Pubkey::new_from_array(maker_signer.pubkey_bytes()),
-            terms: VaultOpenTerms::Spread(terms),
+            terms,
         };
         let served = served_sale(keeper, &open, &maker_signer);
         verify_served(&sale, keeper, &open, open.order_id, &served).unwrap();
 
         let between = writer
-            .open_spread_with_vault_holder(keeper, &holder, &terms)
+            .open_position_with_vault_holder(keeper, &holder, &terms)
             .unwrap();
         assert_eq!(
             between.order_id,
@@ -421,19 +499,19 @@ fn served_vault_spread_sales_verify_under_the_shared_order_layout() {
             keeper,
             writer: &writer,
             holder: &holder,
-            terms: VaultOpenTerms::Spread(terms),
+            terms,
         };
         let served = served_sale(keeper, &between, &BytesSigner::from_secret([22; 32]));
         verify_served(&intent, keeper, &between, between.order_id, &served).unwrap();
         assert_eq!(
             verify_served(&intent, keeper, &between, between.order_id, &{
                 let mut holder_leg = served.clone();
-                holder_leg[4].accounts[10].pubkey = holder.addresses.vault_main_ata;
+                holder_leg[4].accounts[6].pubkey = holder.addresses.vault_main_ata;
                 holder_leg
             }),
             Err(VaultIntentError::Account {
                 index: 4,
-                position: 10,
+                position: 6,
                 expected: holder.addresses.vault_second_ata,
                 expected_signer: false,
                 expected_writable: true,
@@ -446,20 +524,68 @@ fn served_vault_spread_sales_verify_under_the_shared_order_layout() {
 }
 
 #[test]
+fn served_vault_collar_sale_posts_the_underlying_and_appends_the_quote_ata() {
+    let maker_signer = BytesSigner::from_secret([21; 32]);
+    let writer = manager(7);
+    let program = writer.args.program_id;
+    let (maker_owner, keeper) = (key(9), keeper());
+    let (terms, preimage) = vector_terms("collar");
+    let open = writer
+        .open_position_as_writer(keeper, maker_owner, &terms)
+        .unwrap();
+    assert_eq!(
+        open.order_id,
+        rebound_order_id(
+            preimage,
+            &program,
+            &terms.market(&program),
+            &maker_owner,
+            &writer.addresses.vault
+        )
+    );
+    let position = open.addresses.position;
+    let quote_ata = ata(&position, &key(4), &TOKEN_PROGRAM_ID);
+    assert_eq!(
+        open.addresses.collateral_ata,
+        ata(&position, &key(3), &TOKEN_PROGRAM_ID)
+    );
+    assert_eq!(
+        open.instruction.accounts.last(),
+        Some(&AccountMeta::new(quote_ata, false))
+    );
+    let sale = VaultOpenIntent::Sale {
+        keeper,
+        writer: &writer,
+        maker_owner,
+        maker_quote_signer: Pubkey::new_from_array(maker_signer.pubkey_bytes()),
+        terms,
+    };
+    let mut served = served_sale(keeper, &open, &maker_signer);
+    assert!(verify_served(&sale, keeper, &open, open.order_id, &served).is_err());
+    served.insert(
+        3,
+        create_ata_idempotent(keeper, position, key(4), TOKEN_PROGRAM_ID),
+    );
+    verify_served(&sale, keeper, &open, open.order_id, &served).unwrap();
+}
+
+#[test]
 fn served_vault_spread_fills_verify_opcode_79_with_v0_alt_and_reject_tampering() {
     let holder_signer = BytesSigner::from_secret([22; 32]);
     let holder = signing_manager(8, &holder_signer);
     let keeper = keeper();
     let taker = key(9);
-    let (terms, _) = vector_terms("spread_call");
-    let open = holder.open_spread_as_holder(keeper, taker, &terms).unwrap();
+    let (terms, _) = vector_terms("structure_call_spread");
+    let open = holder
+        .open_position_as_holder(keeper, taker, &terms)
+        .unwrap();
     assert_eq!(open.instruction.data[0], 79);
 
     let intent = VaultOpenIntent::Fill {
         keeper,
         holder: &holder,
         taker,
-        terms: VaultOpenTerms::Spread(terms),
+        terms,
     };
     let served = served_fill(
         keeper,
@@ -504,16 +630,16 @@ fn served_vault_open_requires_the_keeper_participant_and_dynamic_accounts_to_be_
     let writer = manager(7);
     let keeper = keeper();
     let maker_owner = key(9);
-    let terms = terms(SpreadType::CallSpread);
+    let terms = terms(false);
     let open = writer
-        .open_spread_as_writer(keeper, maker_owner, &terms)
+        .open_position_as_writer(keeper, maker_owner, &terms)
         .unwrap();
     let intent = VaultOpenIntent::Sale {
         keeper,
         writer: &writer,
         maker_owner,
         maker_quote_signer: Pubkey::new_from_array(maker_signer.pubkey_bytes()),
-        terms: VaultOpenTerms::Spread(terms),
+        terms,
     };
     let served = served_sale(keeper, &open, &maker_signer);
 
@@ -599,10 +725,10 @@ fn served_vault_spread_sales_reject_tampered_strikes_collateral_and_accounts() {
     let writer = manager(7);
     let keeper = keeper();
     let maker_owner = key(9);
-    for name in ["spread_call", "spread_put"] {
+    for name in ["structure_call_spread", "structure_put_spread"] {
         let (terms, _) = vector_terms(name);
         let open = writer
-            .open_spread_as_writer(keeper, maker_owner, &terms)
+            .open_position_as_writer(keeper, maker_owner, &terms)
             .unwrap();
         let served = served_sale(keeper, &open, &maker_signer);
         let sale = |terms| VaultOpenIntent::Sale {
@@ -610,7 +736,7 @@ fn served_vault_spread_sales_reject_tampered_strikes_collateral_and_accounts() {
             writer: &writer,
             maker_owner,
             maker_quote_signer: Pubkey::new_from_array(maker_signer.pubkey_bytes()),
-            terms: VaultOpenTerms::Spread(terms),
+            terms,
         };
         let honest = sale(terms);
         let tampered = |tamper: &dyn Fn(&mut Vec<Instruction>)| {
@@ -619,7 +745,7 @@ fn served_vault_spread_sales_reject_tampered_strikes_collateral_and_accounts() {
             verify_served(&honest, keeper, &open, open.order_id, &ixs)
         };
 
-        // Kind, K1, Q (and so C), premium and K2 are each bound by the open's data.
+        // Q (and so C), premium and the legs are each bound by the open's data.
         for offset in [1, 2, 10, 18, 74] {
             assert_eq!(
                 tampered(&|ixs| ixs[4].data[offset] ^= 1),
@@ -631,8 +757,8 @@ fn served_vault_spread_sales_reject_tampered_strikes_collateral_and_accounts() {
         let position = open.addresses.position;
         let underlying_ata = ata(&position, &terms.underlying_mint, &TOKEN_PROGRAM_ID);
         assert!(matches!(
-            tampered(&|ixs| ixs[4].accounts[11].pubkey = underlying_ata),
-            Err(VaultIntentError::Account { index: 4, position: 11, found, .. })
+            tampered(&|ixs| ixs[4].accounts[9].pubkey = underlying_ata),
+            Err(VaultIntentError::Account { index: 4, position: 9, found, .. })
                 if found == underlying_ata
         ));
         assert!(matches!(
@@ -645,29 +771,29 @@ fn served_vault_spread_sales_reject_tampered_strikes_collateral_and_accounts() {
         // The premium goes to someone other than the quoting maker.
         let stranger = ata(&key(10), &terms.quote_mint, &TOKEN_PROGRAM_ID);
         assert!(matches!(
-            tampered(&|ixs| ixs[4].accounts[8].pubkey = stranger),
-            Err(VaultIntentError::Account { index: 4, position: 8, found, .. }) if found == stranger
+            tampered(&|ixs| ixs[4].accounts[6].pubkey = stranger),
+            Err(VaultIntentError::Account { index: 4, position: 6, found, .. }) if found == stranger
         ));
         assert!(matches!(
-            tampered(&|ixs| ixs[4].accounts[7].pubkey = key(10)),
+            tampered(&|ixs| ixs[4].accounts[5].pubkey = key(10)),
             Err(VaultIntentError::Account {
                 index: 4,
-                position: 7,
+                position: 5,
                 ..
             })
         ));
 
         // The operator agreed to other strikes or size than the server serves.
         for agreed in [
-            VaultSpreadTerms {
-                lower_strike: terms.lower_strike + 1,
+            VaultTradeTerms {
+                terms: shifted(terms.terms, 1, 0),
                 ..terms
             },
-            VaultSpreadTerms {
-                upper_strike: terms.upper_strike + 1,
+            VaultTradeTerms {
+                terms: shifted(terms.terms, 0, 1),
                 ..terms
             },
-            VaultSpreadTerms {
+            VaultTradeTerms {
                 quantity: terms.quantity + 1,
                 ..terms
             },
@@ -677,7 +803,7 @@ fn served_vault_spread_sales_reject_tampered_strikes_collateral_and_accounts() {
                 Err(VaultIntentError::OrderId)
             );
             let rebuilt = writer
-                .open_spread_as_writer(keeper, maker_owner, &agreed)
+                .open_position_as_writer(keeper, maker_owner, &agreed)
                 .unwrap();
             assert_eq!(
                 verify_served(&sale(agreed), keeper, &open, rebuilt.order_id, &served),
@@ -686,8 +812,8 @@ fn served_vault_spread_sales_reject_tampered_strikes_collateral_and_accounts() {
         }
         assert_eq!(
             verify_served(
-                &sale(VaultSpreadTerms {
-                    side: TakerSide::Buy,
+                &sale(VaultTradeTerms {
+                    taker_is_holder: true,
                     ..terms
                 }),
                 keeper,
@@ -710,19 +836,19 @@ fn served_vault_spread_buys_use_opcodes_83_and_85_and_verify() {
     let buyer = manager(8);
     let maker_owner = key(9);
     let keeper = keeper();
-    let (sell, _) = vector_terms("spread_call");
-    let terms = VaultSpreadTerms {
-        side: TakerSide::Buy,
+    let (sell, _) = vector_terms("structure_call_spread");
+    let terms = VaultTradeTerms {
+        taker_is_holder: true,
         ..sell
     };
     assert!(
         buyer
-            .open_spread_from_maker(keeper, maker_owner, &sell)
+            .open_position_from_maker(keeper, maker_owner, &sell)
             .is_err()
     );
 
     let from_maker = buyer
-        .open_spread_from_maker(keeper, maker_owner, &terms)
+        .open_position_from_maker(keeper, maker_owner, &terms)
         .unwrap();
     assert_eq!(from_maker.instruction.data[0], 83);
     assert_eq!(from_maker.instruction.accounts[1].pubkey, buyer.args.actor);
@@ -731,13 +857,13 @@ fn served_vault_spread_buys_use_opcodes_83_and_85_and_verify() {
         holder: &buyer,
         maker_owner,
         maker_quote_signer: Pubkey::new_from_array(maker_signer.pubkey_bytes()),
-        terms: VaultOpenTerms::Spread(terms),
+        terms,
     };
     let served = served_sale(keeper, &from_maker, &maker_signer);
     verify_served(&purchase, keeper, &from_maker, from_maker.order_id, &served).unwrap();
 
     let from_vault = buyer
-        .open_spread_from_vault(keeper, &writer, &terms)
+        .open_position_from_vault(keeper, &writer, &terms)
         .unwrap();
     assert_eq!(from_vault.instruction.data[0], 85);
     assert_eq!(from_vault.instruction.accounts[1].pubkey, buyer.args.actor);
@@ -749,7 +875,7 @@ fn served_vault_spread_buys_use_opcodes_83_and_85_and_verify() {
         keeper,
         writer: &writer,
         holder: &buyer,
-        terms: VaultOpenTerms::Spread(terms),
+        terms,
     };
     let served = served_sale(keeper, &from_vault, &writer_delegate);
     verify_served(&intent, keeper, &from_vault, from_vault.order_id, &served).unwrap();
@@ -757,7 +883,48 @@ fn served_vault_spread_buys_use_opcodes_83_and_85_and_verify() {
         keeper,
         writer: &buyer,
         holder: &writer,
-        terms: VaultOpenTerms::Spread(terms),
+        terms,
     };
     assert!(verify_served(&swapped, keeper, &from_vault, from_vault.order_id, &served).is_err());
+}
+
+pub(crate) fn fixture_key(value: &serde_json::Value) -> Pubkey {
+    value.as_str().unwrap().parse().unwrap()
+}
+
+pub(crate) fn fixture_num(value: &serde_json::Value) -> u64 {
+    value.as_u64().unwrap()
+}
+
+pub(crate) fn fixture_manager(case: &serde_json::Value, field: &str) -> VaultManager {
+    let vault = &case[field];
+    VaultManager::new(VaultManagerArgs {
+        program_id: fixture_key(&case["program_id"]),
+        vault_id: hex::decode(vault["vault_id"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        actor: fixture_key(&vault["actor"]),
+        delegate_authority: fixture_key(&vault["delegate_authority"]),
+        main_mint: fixture_key(&vault["main_mint"]),
+        second_mint: fixture_key(&vault["second_mint"]),
+        share_mint: fixture_key(&vault["share_mint"]),
+        main_token_program: fixture_key(&vault["main_token_program"]),
+        second_token_program: fixture_key(&vault["second_token_program"]),
+        second_leg_generation: 0,
+    })
+    .unwrap()
+}
+
+pub(crate) fn fixture_table(case: &serde_json::Value) -> solana_message::AddressLookupTableAccount {
+    let table = &case["served"]["lookup_table"];
+    solana_message::AddressLookupTableAccount {
+        key: fixture_key(&table["key"]),
+        addresses: table["addresses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(fixture_key)
+            .collect(),
+    }
 }

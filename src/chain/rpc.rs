@@ -1,3 +1,4 @@
+use crate::terms::PositionType;
 use solana_account::Account;
 use solana_commitment_config::CommitmentConfig;
 use solana_instruction::Instruction;
@@ -317,13 +318,13 @@ impl ChainClient {
             });
         };
         let (settlement_mint, settlement_program) = match pos.terms.position_type() {
-            crate::types::PositionType::CoveredCall => {
-                (market.quote_mint, market.quote_token_program_id)
-            }
-            crate::types::PositionType::CashSecuredPut => {
+            PositionType::CoveredCall => (market.quote_mint, market.quote_token_program_id),
+            PositionType::CashSecuredPut => {
                 (market.underlying_mint, market.underlying_token_program_id)
             }
-            _ => return Err(ChainError::InvalidSettlementState),
+            PositionType::Structure | PositionType::Collar => {
+                return Err(ChainError::InvalidSettlementState);
+            }
         };
         if !is_native_mint(&settlement_mint) {
             return Ok(PreparedFundPosition {
@@ -332,8 +333,8 @@ impl ChainClient {
             });
         }
         let expected_settlement = required_settlement(
-            pos.terms.to_chain().position_type().into(),
-            pos.terms.strike().value(),
+            pos.terms.position_type(),
+            pos.terms.strike(),
             pos.quantity.value(),
             market.quote_decimals.value(),
             market.underlying_decimals.value(),

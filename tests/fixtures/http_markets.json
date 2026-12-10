@@ -1,36 +1,40 @@
 {
   "markets": [
     {
-      "pda": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+      "market_pda": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
       "underlying_mint": "So11111111111111111111111111111111111111112",
       "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "expiry_ts": 1767225600,
-      "is_put": true,
       "status": "finalized",
-      "settlement": {
-        "type": "fixed",
-        "price": "150000000000"
+      "shapes": {
+        "physical_single": true,
+        "collar": true,
+        "cash": {
+          "type": "legs",
+          "min_legs": 1,
+          "max_legs": 4,
+          "max_ratio": 4
+        }
       },
-      "products": [
-        "cash_secured_put",
-        "put_spread",
-        "cash_put"
-      ]
+      "settlement_price": "150000000000"
     },
     {
-      "pda": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+      "market_pda": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
       "underlying_mint": "So11111111111111111111111111111111111111112",
       "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "expiry_ts": 4102444800,
-      "is_put": false,
       "status": "active",
-      "products": [
-        "covered_call",
-        "call_spread"
-      ],
-      "settlement": {
-        "type": "pending"
-      }
+      "shapes": {
+        "physical_single": true,
+        "collar": true,
+        "cash": {
+          "type": "legs",
+          "min_legs": 1,
+          "max_legs": 4,
+          "max_ratio": 4
+        }
+      },
+      "settlement_price": null
     }
   ],
   "next_cursor": null

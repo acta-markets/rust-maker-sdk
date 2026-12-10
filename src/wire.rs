@@ -25,6 +25,23 @@ pub fn deserialize_decimal_u64<'de, D: serde::Deserializer<'de>>(
     text.parse().map_err(serde::de::Error::custom)
 }
 
+pub fn deserialize_decimal_i64<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<i64, D::Error> {
+    let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+    let digits = text.strip_prefix('-').unwrap_or(&text);
+    if digits.is_empty()
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+        || text == "-0"
+    {
+        return Err(serde::de::Error::custom(format!(
+            "expected a signed decimal string, got {text:?}"
+        )));
+    }
+    text.parse().map_err(serde::de::Error::custom)
+}
+
 #[derive(Debug, Error)]
 pub enum WireError {
     #[error("invalid hex: {0}")]

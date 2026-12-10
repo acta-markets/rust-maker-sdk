@@ -1,11 +1,12 @@
+use crate::terms::PositionType;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum ChainIxError {
-    #[error("invalid position type: {0}")]
-    InvalidPositionType(u8),
+    #[error("invalid position type: {0:?}")]
+    InvalidPositionType(PositionType),
 }
 
 #[derive(Debug, Clone)]
@@ -31,7 +32,7 @@ pub struct FundPositionIxArgs {
     pub holder: Pubkey,
     pub position_pda: Pubkey,
     pub market_pda: Pubkey,
-    pub position_type: u8,
+    pub position_type: PositionType,
     pub underlying_mint: Pubkey,
     pub quote_mint: Pubkey,
     pub underlying_token_program_id: Pubkey,
@@ -196,8 +197,10 @@ struct PositionFundsAccounts<'a> {
 impl<'a> PositionFundsAccounts<'a> {
     fn new(program_id: &'a Pubkey, args: &'a FundPositionIxArgs) -> Result<Self, ChainIxError> {
         let (settlement_mint, settlement_program) = match args.position_type {
-            0 => (args.quote_mint, args.quote_token_program_id),
-            1 => (args.underlying_mint, args.underlying_token_program_id),
+            PositionType::CoveredCall => (args.quote_mint, args.quote_token_program_id),
+            PositionType::CashSecuredPut => {
+                (args.underlying_mint, args.underlying_token_program_id)
+            }
             other => return Err(ChainIxError::InvalidPositionType(other)),
         };
         Ok(Self {

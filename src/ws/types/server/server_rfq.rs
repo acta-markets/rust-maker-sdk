@@ -1,49 +1,46 @@
 use crate::Address32;
-use crate::types::unix_time::{UnixMillis, UnixSeconds};
+use crate::types::unix_time::UnixSeconds;
 use std::time::SystemTime;
 
-use crate::types::ids::{
-    MarketId, OptionTerms, OrderId, Price, Quantity, QuoteCount, RfqVersion, TakerSide,
-};
+use crate::terms::{SignedPrice, Terms};
+use crate::types::ids::{MarketId, OrderId, Quantity, QuoteCount, RfqVersion, Strike};
 use crate::types::{RfqAvailableAgainReason, RfqCloseReason};
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
 use uuid::Uuid;
 
-use super::super::common::{MarketDescriptor, RfqOrderOption};
+use super::super::common::MarketDescriptor;
+
+/// What a maker may quote besides `terms`: any strike of a single physical option's ladder,
+/// requested strike first, or exactly `terms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OrderOptions {
+    Ladder { strikes: Vec<Strike> },
+    Exact {},
+}
 
 #[serde_as]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RfqCreatedMessage {
     pub rfq_id: Uuid,
     pub rfq_version: RfqVersion,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
+    pub terms: Terms,
     pub request_id: Uuid,
     #[serde_as(as = "UnixSeconds")]
     pub expires_at: SystemTime,
     #[serde_as(as = "UnixSeconds")]
     pub created_at: SystemTime,
-
-    pub order_options: Vec<RfqOrderOption>,
+    pub order_options: OrderOptions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum RfqWinner {
-    None,
-    Winner {
-        maker_owner: Address32,
-        price: Price,
-        transaction: WinnerTransaction,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum WinnerTransaction {
-    Pending,
-    Sent { signature: String },
+pub struct RfqWinner {
+    pub maker_owner: Address32,
+    pub price: SignedPrice,
+    /// `null` until the winning transaction is sent.
+    #[serde(deserialize_with = "crate::ws::types::common::deserialize_required_nullable")]
+    pub transaction_signature: Option<String>,
 }
 
 #[serde_as]
@@ -51,16 +48,44 @@ pub enum WinnerTransaction {
 pub struct RfqBroadcastMessage {
     pub rfq_id: Uuid,
     pub market_descriptor: MarketDescriptor,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
+    /// The package the taker gets; quote it with a signed price (positive: the taker pays).
+    pub terms: Terms,
     pub quantity: Quantity,
     #[serde_as(as = "UnixSeconds")]
     pub expires_at: SystemTime,
     pub taker_owner: Address32,
-    pub order_options: Vec<RfqOrderOption>,
-    /// Server emission time; compare with [`ManagedInbound::received_at`](crate::ws::managed::ManagedInbound::received_at) to measure delivery delay.
-    #[serde_as(as = "UnixMillis")]
-    pub sent_at_ms: SystemTime,
+    /// The packages a quote may name: a single physical option's strike ladder, otherwise
+    /// `terms` alone.
+    pub order_options: OrderOptions,
+    /// A taker's RFQ, or an accumulator auction for standing orders.
+    pub deal: RfqDeal,
+    /// When the server emitted this broadcast; a discovery replay is newer than the original.
+    #[serde_as(as = "UnixSeconds")]
+    pub sent_at: SystemTime,
+}
+
+/// What a quote buys. An accumulator quote is signed like any other: `order_id` over the RFQ's
+/// `terms`, the whole `quantity` and `taker_owner`, the accumulator config PDA. The server then
+/// hands it out to `allocations` in order; each order gets its own position at
+/// `sha256(order_id || quantity handed out before it, u64 le)`.
+#[serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RfqDeal {
+    Regular,
+    Accumulator {
+        /// The best quote at this time wins and is then handed out to `allocations`; a quote has
+        /// to stay valid past it until the last position opens.
+        #[serde_as(as = "UnixSeconds")]
+        window_end: SystemTime,
+        allocations: Vec<AccumulatorAllocation>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccumulatorAllocation {
+    pub order: Address32,
+    pub quantity: Quantity,
 }
 
 /// Notification sent when an RFQ is pre-filtered due to caps.
@@ -69,7 +94,6 @@ pub struct RfqSkippedMessage {
     pub rfq_id: Uuid,
     pub market_pda: MarketId,
     pub quantity: Quantity,
-    /// Pre-broadcast, so `maker_insufficient_balance.required` is always `0`.
     pub cap_detail: crate::types::errors::CapError,
 }
 
@@ -80,14 +104,15 @@ pub struct ActiveRfqInfo {
     pub market_pda: MarketId,
     /// Taker public key included in the `order_id` preimage.
     pub taker_owner: Address32,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
+    pub terms: Terms,
     pub quantity: Quantity,
     #[serde_as(as = "UnixSeconds")]
     pub expires_at: SystemTime,
     pub quotes_count: QuoteCount,
-    pub best_price: crate::ws::types::common::QuotedPrice,
-    pub order_options: Vec<RfqOrderOption>,
+    #[serde(deserialize_with = "crate::ws::types::common::deserialize_required_nullable")]
+    pub best_price: Option<SignedPrice>,
+    pub order_options: OrderOptions,
+    pub deal: RfqDeal,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,22 +136,16 @@ pub enum MyActiveRfqState {
 pub struct MyActiveRfqInfo {
     pub rfq_id: Uuid,
     pub market_pda: MarketId,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
+    pub terms: Terms,
     pub quantity: Quantity,
     #[serde_as(as = "UnixSeconds")]
     pub expires_at: SystemTime,
     pub state: MyActiveRfqState,
-    pub lock: RfqLock,
+    #[serde(deserialize_with = "crate::ws::types::common::deserialize_required_nullable")]
+    pub locked_order_id: Option<OrderId>,
     pub quotes_count: QuoteCount,
-    pub best_price: crate::ws::types::common::QuotedPrice,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum RfqLock {
-    Unlocked,
-    Locked { order_id: OrderId },
+    #[serde(deserialize_with = "crate::ws::types::common::deserialize_required_nullable")]
+    pub best_price: Option<SignedPrice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,7 +179,9 @@ pub enum RfqState {
     },
     Closed {
         reason: RfqCloseReason,
-        winner: RfqWinner,
+        /// `null` when no quote won.
+        #[serde(deserialize_with = "crate::ws::types::common::deserialize_required_nullable")]
+        winner: Option<RfqWinner>,
         #[serde_as(as = "UnixSeconds")]
         at: SystemTime,
     },

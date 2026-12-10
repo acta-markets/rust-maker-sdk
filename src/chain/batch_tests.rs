@@ -1,5 +1,4 @@
 use super::*;
-use crate::TakerSide;
 use crate::chain::rpc::ChainClient;
 
 fn account(owner: Pubkey, data: Vec<u8>) -> Account {
@@ -20,11 +19,12 @@ fn fixtures(program: Pubkey, owner: Pubkey, market: Pubkey) -> (Account, Account
     p[4] = 1;
     p[40..72].copy_from_slice(owner.as_ref());
     p[72..104].copy_from_slice(market.as_ref());
+    p[104..112].copy_from_slice(&7u64.to_le_bytes());
     p[112..120].copy_from_slice(&123u64.to_le_bytes());
     let mut m = vec![0; 416];
     m[0] = 4;
-    m[1] = 1;
-    m[5] = 1;
+    m[1] = 2;
+    m[6] = 0b1111;
     m[96..128].copy_from_slice(ix::TOKEN_PROGRAM_ID.as_ref());
     m[128..160].copy_from_slice(ix::TOKEN_PROGRAM_ID.as_ref());
     (account(program, p), account(program, m))
@@ -62,7 +62,7 @@ async fn snapshots_chunk_deduplicate_markets_and_preserve_missing() {
             .is_err()
     );
     let mut bought = position.clone();
-    bought.position.side = TakerSide::Buy;
+    bought.position.taker_is_holder = true;
     assert!(matches!(
         bought.fund_instructions(&program, owner, owner, false),
         Err(ChainError::TakerBuyUnsupported)
@@ -182,16 +182,8 @@ fn open_positions_can_be_funded_after_market_finalization() {
         market: MarketInfo::from_account(&market, &program).unwrap(),
     };
     for is_put in [false, true] {
-        snapshot.market.is_put = is_put;
-        snapshot.position.terms = if is_put {
-            crate::OptionTerms::CashSecuredPut {
-                strike: snapshot.position.terms.strike(),
-            }
-        } else {
-            crate::OptionTerms::CoveredCall {
-                strike: snapshot.position.terms.strike(),
-            }
-        };
+        snapshot.position.terms =
+            crate::terms::ChainTerms::physical(is_put, snapshot.position.terms.strike());
         snapshot.market.is_finalized = true;
         assert_eq!(snapshot.position.status, PositionStatus::Open);
         for create_atas in [false, true] {
@@ -252,7 +244,7 @@ async fn withdrawal_builds_only_for_a_funded_maker_position() {
         Err(ChainError::Identity("maker owner"))
     ));
     let mut bought = position.clone();
-    bought.position.side = TakerSide::Buy;
+    bought.position.taker_is_holder = true;
     assert!(matches!(
         bought.withdraw_instructions(&program, owner, owner, false),
         Err(ChainError::TakerBuyUnsupported)

@@ -34,10 +34,7 @@ fn message(kind: &str, extra: Value) -> ServerMessage {
         json!({"type": "QuoteUpdate", "data": data})
     };
     let frame = match kind {
-        "QuoteAcknowledged" => state(
-            "live",
-            json!({"is_best": true, "best_price": {"type": "none"}}),
-        ),
+        "QuoteAcknowledged" => state("live", json!({"is_best": true, "best_price": null})),
         "QuoteSelected" => state("selected", json!({})),
         "QuoteFilled" => state("filled", json!({})),
         "QuoteExpired" => state("expired", json!({})),
@@ -46,9 +43,10 @@ fn message(kind: &str, extra: Value) -> ServerMessage {
         "QuoteReleased" => state("released", json!({})),
         "QuoteRefresh" => state(
             "refresh_requested",
-            json!({"terms": {"type": "covered_call", "strike": "1"}, "side": "sell", "min_valid_until": 1, "reason": "expiring_soon"}),
+            json!({"terms": {"settlement": "physical", "legs": [{"kind": "call", "strike": "1", "ratio": -1}]}, "min_valid_until": 1, "reason": "expiring_soon"}),
         ),
         "QuoteCancelled" => state("cancelled", json!({})),
+        "QuoteDistributed" => state("distributed", json!({})),
         "ReplyAccepted" => json!({"type": "Reply", "data": {
             "request_id": Uuid::nil(),
             "result": {"type": "accepted"},
@@ -64,7 +62,7 @@ fn message(kind: &str, extra: Value) -> ServerMessage {
             let mut state = json!({"type": tag});
             if kind == "RfqClosed" {
                 let object = state.as_object_mut().unwrap();
-                let _ = object.insert("winner".into(), json!({"type": "none"}));
+                let _ = object.insert("winner".into(), serde_json::Value::Null);
             }
             if let Some(at) = fields
                 .remove("closed_at")
@@ -92,16 +90,16 @@ fn feed(t: &mut QuoteOutcomeTracker, kind: &str, extra: Value) {
 
 fn selected() -> Value {
     json!({
-        "taker_owner":"5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84", "price":"1", "quantity":"1",
-        "terms":{"type":"covered_call","strike":"1"}, "side":"sell",
+        "taker_owner":"5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84", "price":"-1", "quantity":"1",
+        "terms": {"settlement": "physical", "legs": [{"kind": "call", "strike": "1", "ratio": -1}]},
         "signature_deadline_at":1
     })
 }
 
 fn filled() -> Value {
     json!({
-        "market_pda":"GQHjFXCxFNwgSYmU87k3eu5oCXCtD89WmS3DRzFX3SP9", "terms":{"type":"covered_call","strike":"1"}, "side":"sell",
-        "taker_owner":"5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84", "price":"1", "quantity":"1", "position_pda":"75NqraLLofiLUpNQg2wUPG6CJpxcaGEZUwuNrnAgvcTP",
+        "market_pda":"GQHjFXCxFNwgSYmU87k3eu5oCXCtD89WmS3DRzFX3SP9", "terms": {"settlement": "physical", "legs": [{"kind": "call", "strike": "1", "ratio": -1}]},
+        "taker_owner":"5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84", "price":"-1", "quantity":"1", "position_pda":"75NqraLLofiLUpNQg2wUPG6CJpxcaGEZUwuNrnAgvcTP",
         "transaction_signature":"tx", "filled_at":1
     })
 }
@@ -122,7 +120,7 @@ fn acknowledged_selected_then_filled() {
     assert!(matches!(t.outcome(), QuoteOutcome::Selected));
     feed(&mut t, "RfqClosed", closed("filled"));
     assert!(
-        !t.outcome().is_terminal(),
+        !t.outcome().is_final(),
         "an RFQ close says nothing about this order"
     );
     feed(&mut t, "QuoteFilled", filled());
@@ -130,6 +128,25 @@ fn acknowledged_selected_then_filled() {
     t.check(8, t.deadline);
     feed(&mut t, "QuoteExpired", json!({"reason":"expired"}));
     assert!(matches!(t.outcome(), QuoteOutcome::Filled(_)));
+}
+
+#[test]
+fn an_accumulator_quote_is_distributed_until_its_bid_closes() {
+    let piece = |filled: &str, closed: bool| json!({"positions": [{"order": "GQHjFXCxFNwgSYmU87k3eu5oCXCtD89WmS3DRzFX3SP9", "position_pda": "75NqraLLofiLUpNQg2wUPG6CJpxcaGEZUwuNrnAgvcTP", "quantity": filled}], "filled": filled, "closed": closed});
+    let mut t = tracker();
+    feed(&mut t, "QuoteAcknowledged", json!({}));
+    feed(&mut t, "QuoteDistributed", piece("400", false));
+    assert!(
+        matches!(t.outcome(), QuoteOutcome::Distributed { filled, closed: false, .. } if filled.value() == 400)
+    );
+    assert!(!t.outcome().is_final());
+    feed(&mut t, "QuoteDistributed", piece("900", true));
+    assert!(
+        matches!(t.outcome(), QuoteOutcome::Distributed { positions, closed: true, .. } if positions.len() == 1)
+    );
+    assert!(t.outcome().is_final());
+    feed(&mut t, "QuoteExpired", json!({"reason": "expired"}));
+    assert!(matches!(t.outcome(), QuoteOutcome::Distributed { .. }));
 }
 
 #[test]
@@ -173,7 +190,7 @@ fn every_terminal_update_ends_the_order_once() {
                 t.outcome()
             );
             feed(&mut t, "QuoteAcknowledged", json!({}));
-            assert!(t.outcome().is_terminal(), "{start} -> {end} stays ended");
+            assert!(t.outcome().is_final(), "{start} -> {end} stays ended");
         }
     }
 }
@@ -190,13 +207,13 @@ fn refresh_requested_carries_what_a_requote_needs() {
     assert!(matches!(
         t.outcome(),
         QuoteOutcome::RefreshRequested {
-            terms: OptionTerms::CoveredCall { .. },
-            side: TakerSide::Sell,
+            terms,
             min_valid_until,
             reason: QuoteExpiryReason::ExpiringSoon,
         } if *min_valid_until == QuoteExpiry::from_unix_seconds(1_700_000_060)
+            && terms.legs().len() == 1
     ));
-    assert!(t.outcome().is_terminal());
+    assert!(t.outcome().is_final());
 }
 
 #[test]
@@ -232,8 +249,30 @@ fn unrelated_messages_and_old_epochs_are_ignored() {
     assert!(matches!(t.outcome(), QuoteOutcome::Pending));
 }
 
+fn into_unknown(start: &str, reason: QuoteUnknownReason) -> QuoteOutcomeTracker {
+    let mut t = tracker();
+    if start != "pending" {
+        feed(&mut t, "QuoteAcknowledged", json!({}));
+    }
+    if start == "selected" {
+        feed(&mut t, "QuoteSelected", selected());
+    }
+    match reason {
+        QuoteUnknownReason::EpochChanged => {
+            t.check(8, Instant::now());
+        }
+        QuoteUnknownReason::TimedOut => {
+            t.check(7, t.deadline);
+        }
+        _ => {
+            t.mark_unknown(reason);
+        }
+    }
+    t
+}
+
 #[test]
-fn unknown_is_sticky_for_reconnect_timeout_and_stream_failure() {
+fn unknown_needs_reconcile_and_a_later_final_update_ends_it() {
     for start in ["pending", "acked", "selected"] {
         for reason in [
             QuoteUnknownReason::EpochChanged,
@@ -241,28 +280,57 @@ fn unknown_is_sticky_for_reconnect_timeout_and_stream_failure() {
             QuoteUnknownReason::StreamGap,
             QuoteUnknownReason::StreamClosed,
         ] {
-            let mut t = tracker();
-            if start != "pending" {
+            if reason == QuoteUnknownReason::TimedOut && start != "pending" {
+                continue;
+            }
+            for (end, extra) in [
+                ("QuoteFilled", filled()),
+                ("QuoteCancelled", json!({"reason":"maker_disconnected"})),
+                ("QuoteExpired", json!({"reason":"expired"})),
+            ] {
+                let mut t = into_unknown(start, reason);
+                assert!(matches!(t.outcome(), QuoteOutcome::Unknown(r) if *r == reason));
+                assert!(t.outcome().needs_reconcile() && !t.outcome().is_final());
                 feed(&mut t, "QuoteAcknowledged", json!({}));
+                feed(
+                    &mut t,
+                    "QuoteRejected",
+                    json!({"reason":"duplicate_order_id"}),
+                );
+                assert!(
+                    t.outcome().needs_reconcile(),
+                    "{start}/{reason:?}: a live or rejected update does not settle an unknown order"
+                );
+                let epoch = if reason == QuoteUnknownReason::EpochChanged {
+                    8
+                } else {
+                    7
+                };
+                t.observe_message(epoch, Instant::now(), &message(end, extra));
+                assert!(
+                    t.outcome().is_final() && !t.outcome().needs_reconcile(),
+                    "{start}/{reason:?} -> {end}: {:?}",
+                    t.outcome()
+                );
             }
-            if start == "selected" {
-                feed(&mut t, "QuoteSelected", selected());
-            }
-            match reason {
-                QuoteUnknownReason::EpochChanged => {
-                    t.check(8, Instant::now());
-                }
-                QuoteUnknownReason::TimedOut => {
-                    t.check(7, t.deadline);
-                }
-                _ => {
-                    t.mark_unknown(reason);
-                }
-            }
-            feed(&mut t, "QuoteFilled", filled());
-            assert!(matches!(t.outcome(), QuoteOutcome::Unknown(r) if *r == reason));
         }
     }
+}
+
+#[test]
+fn an_update_after_reconnect_moves_the_tracker_to_the_new_epoch() {
+    let mut t = into_unknown("acked", QuoteUnknownReason::EpochChanged);
+    t.observe_message(8, Instant::now(), &message("QuoteSelected", selected()));
+    assert!(matches!(t.check(8, Instant::now()), QuoteOutcome::Selected));
+}
+
+#[test]
+fn the_deadline_only_times_out_an_unanswered_order() {
+    let mut t = tracker();
+    feed(&mut t, "QuoteAcknowledged", json!({}));
+    assert!(matches!(t.check(7, t.deadline), QuoteOutcome::Acked));
+    feed(&mut t, "QuoteSelected", selected());
+    assert!(matches!(t.check(7, t.deadline), QuoteOutcome::Selected));
 }
 
 #[test]
@@ -275,13 +343,13 @@ fn inbound_epoch_and_receipt_deadline_are_checked() {
         QuoteOutcome::Unknown(QuoteUnknownReason::EpochChanged)
     ));
     let mut t = tracker();
-    t.observe_message(7, t.deadline - Duration::from_nanos(1), &ack);
-    assert!(matches!(t.outcome(), QuoteOutcome::Acked));
-    t.observe_message(7, t.deadline, &message("QuoteFilled", filled()));
+    t.observe_message(7, t.deadline, &ack);
     assert!(matches!(
         t.outcome(),
         QuoteOutcome::Unknown(QuoteUnknownReason::TimedOut)
     ));
+    t.observe_message(7, t.deadline, &message("QuoteFilled", filled()));
+    assert!(matches!(t.outcome(), QuoteOutcome::Filled(_)));
 }
 
 #[tokio::test]
@@ -316,7 +384,7 @@ fn rejected_ends_only_a_pending_order() {
         QuoteOutcome::Rejected(QuoteRejectReason::DuplicateOrderId)
     ));
     feed(&mut t, "QuoteAcknowledged", json!({}));
-    assert!(t.outcome().is_terminal());
+    assert!(t.outcome().is_final());
 }
 
 #[test]

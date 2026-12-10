@@ -16,7 +16,9 @@ pub mod vault;
 
 pub mod wsol;
 
-pub use accounts::{GlobalConfigInfo, MakerInfo, MarketInfo, PositionInfo, PositionStatus};
+pub use accounts::{
+    GlobalConfigInfo, MakerInfo, MarketInfo, MarketSeeds, PositionInfo, PositionStatus,
+};
 pub use batch::{
     MakerSnapshot, PositionSnapshot, PremiumBalance, PremiumToken, decode_premium_balance,
 };
@@ -44,4 +46,4 @@ pub use wsol::{
 };
 
 pub mod events;
-pub mod spreads;
+pub mod structures;

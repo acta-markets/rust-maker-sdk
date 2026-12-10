@@ -2,22 +2,23 @@ use crate::Address32;
 use crate::types::unix_time::UnixSeconds;
 use std::time::SystemTime;
 
+use crate::terms::{LegKind, ShapeSet, SignedPrice, Terms};
 use crate::types::QuoteExpiry;
 use crate::types::ids::{
-    Decimals, MarketId, OptionTerms, OrderId, OrderVersion, PositionType, Price, Quantity,
-    RfqVersion, Slot, Strike,
+    Balance, Decimals, MarketId, OrderId, OrderVersion, Price, Quantity, RfqVersion, SignedAtoms,
+    Slot, Strike,
 };
 use crate::types::{
-    MakerBalanceCapInfo, MakerNotionalCapInfo, MakerPositionCapInfo, MarketCapInfo, QuoteCapInfo,
-    QuoteLiabilityCapInfo, TakerSide, TokenCapInfo,
+    MakerBalanceCapInfo, MakerNotionalCapInfo, MakerPositionCapInfo, MarketCapInfo, OrderFailure,
+    QuoteCapInfo, QuoteLiabilityCapInfo, TakerSide, TokenCapInfo,
 };
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
 use uuid::Uuid;
 
 use super::super::common::{
-    GlobalStats, MarketDescriptorInfo, PositionInfo, PositionSizeRule, PositionUpdateType,
-    TokenInfo, TradeInfo, WsChannel,
+    GlobalStats, MarketDescriptorInfo, MintScope, PositionInfo, PositionSizeRule,
+    PositionUpdateType, TokenInfo, TradeInfo, WsChannel,
 };
 use super::super::market::MarketInfo;
 
@@ -112,9 +113,10 @@ pub struct MakerQuoteInfo {
     pub quote_mint: Address32,
     pub quote_symbol: String,
     pub quote_decimals: u8,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
-    pub price: Price,
+    /// The RFQ's package, as the taker gets it.
+    pub terms: Terms,
+    /// Per package unit: positive, the taker pays.
+    pub price: SignedPrice,
     pub quantity: Quantity,
     pub valid_until: QuoteExpiry,
     pub state: MakerQuoteState,
@@ -175,13 +177,12 @@ pub struct MakerMarketsMessage {
 #[serde_as]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MakerMarketInfo {
-    pub products: crate::types::ProductSet,
+    pub shapes: ShapeSet,
     pub market_pda: Address32,
     pub underlying_mint: Address32,
     pub quote_mint: Address32,
     #[serde_as(as = "UnixSeconds")]
     pub expiry_ts: SystemTime,
-    pub is_put: bool,
     pub is_finalized: bool,
     pub underlying_symbol: String,
     pub quote_symbol: String,
@@ -207,22 +208,40 @@ pub struct MakerTradeInfo {
     pub quote_mint: Address32,
     pub quote_symbol: String,
     pub quote_decimals: u8,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
+    /// The RFQ's package: the taker's legs, as quoted.
+    pub terms: Terms,
     pub taker_owner: Address32,
     pub quantity: Quantity,
-    pub price: Price,
+    /// The signed price per package unit at `PRICE_SCALE`, as quoted: positive, the taker paid.
+    pub price: SignedPrice,
     pub transaction_signature: String,
     pub position: TradePosition,
     #[serde_as(as = "UnixSeconds")]
     pub confirmed_at: SystemTime,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum TradePosition {
     Pending,
-    Confirmed { position_pda: Address32 },
+    Confirmed {
+        position_pda: Address32,
+    },
+    /// An accumulator quote: one position per standing order, `filled` of the quoted quantity,
+    /// final once `closed`.
+    Distributed {
+        positions: Vec<DistributedPosition>,
+        filled: Quantity,
+        closed: bool,
+    },
+}
+
+/// One standing order's position under an accumulator quote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DistributedPosition {
+    pub order: Address32,
+    pub position_pda: Address32,
+    pub quantity: Quantity,
 }
 
 #[serde_as]
@@ -243,11 +262,13 @@ pub struct EarnAssetSummary {
     pub underlying_symbol: String,
     pub quote_mint: Address32,
     pub quote_symbol: String,
-    pub position_type: PositionType,
-    pub apr: AprRange,
-    pub cap_filled_pct: f64,
-    pub cap_total: Quantity,
-    pub cap_used: Quantity,
+    pub kind: LegKind,
+    /// `null` while no strike has a fresh indicative premium.
+    #[serde(deserialize_with = "crate::ws::types::common::deserialize_required_nullable")]
+    pub apr: Option<AprRange>,
+    /// `null` while the caps snapshot lacks the token.
+    #[serde(deserialize_with = "crate::ws::types::common::deserialize_required_nullable")]
+    pub cap: Option<EarnCap>,
     pub strikes_count: u32,
     pub nearest_market_pda: Address32,
     pub markets_count: u32,
@@ -259,7 +280,7 @@ pub struct EarnAssetSummary {
 /// last one published.
 #[serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum MarketSession {
     /// The feed's schedule is open around the clock.
     Continuous {},
@@ -296,18 +317,17 @@ pub struct TokenMarketsInfoData {
 #[serde_as]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TokenMarketEntry {
-    pub products: crate::types::ProductSet,
+    pub shapes: ShapeSet,
     pub market_pda: Address32,
     #[serde_as(as = "UnixSeconds")]
     pub expiry_ts: SystemTime,
-    pub is_put: bool,
     pub indicatives: Vec<TokenMarketIndicatives>,
 }
 
 #[serde_as]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TokenMarketIndicatives {
-    pub position_type: PositionType,
+    pub kind: LegKind,
     pub side: TakerSide,
     pub freshness: IndicativeFreshness,
     pub strikes: Vec<IndicativeStrikeBest>,
@@ -320,7 +340,7 @@ pub struct IndicativePricesMessage {
     pub next_cursor: Option<String>,
     pub request_id: Uuid,
     pub market_pda: MarketId,
-    pub position_type: PositionType,
+    pub kind: LegKind,
     pub side: TakerSide,
     pub freshness: IndicativeFreshness,
     pub strikes: Vec<IndicativeStrikeBest>,
@@ -329,14 +349,15 @@ pub struct IndicativePricesMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndicativeStrikeBest {
     pub strike: Strike,
-    /// Median of the makers' indicative prices.
-    pub price: crate::ws::types::common::QuotedPrice,
+    /// Median of the makers' indicative prices; `null` while none quoted.
+    #[serde(deserialize_with = "crate::ws::types::common::deserialize_required_nullable")]
+    pub price: Option<crate::types::ids::Price>,
 }
 
 /// How current the indicative prices are.
 #[serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum IndicativeFreshness {
     NoData,
     Fresh {
@@ -380,18 +401,24 @@ pub struct QuoteCheckData {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum QuoteVerdict {
     Admissible {},
     Rejected { cap_detail: crate::types::CapError },
 }
 
-/// APR is unavailable while no strike has a fresh indicative premium.
+/// The underlying's open-interest cap; `max` `0` = unlimited.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum AprRange {
-    Unavailable {},
-    Available { min: f64, max: f64 },
+pub struct EarnCap {
+    pub used: Quantity,
+    pub max: Quantity,
+    pub utilization: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AprRange {
+    pub min: f64,
+    pub max: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -426,16 +453,16 @@ pub struct SubscriptionsMessage {
     pub next_cursor: Option<String>,
     pub request_id: Uuid,
     pub channels: Vec<WsChannel>,
-    pub underlying_mints: Vec<Address32>,
-    pub quote_mints: Vec<Address32>,
+    pub underlying_mints: MintScope,
+    pub quote_mints: MintScope,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubscriptionUpdatedData {
     pub request_id: Uuid,
     pub channels: Vec<WsChannel>,
-    pub underlying_mints: Vec<Address32>,
-    pub quote_mints: Vec<Address32>,
+    pub underlying_mints: MintScope,
+    pub quote_mints: MintScope,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -452,7 +479,20 @@ pub struct OrderStatusMessage {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OrderExecutionState {
     Pending,
-    Confirmed { position_pda: Address32 },
+    Confirmed {
+        position_pda: Address32,
+    },
+    /// An accumulator quote: the positions opened for it so far, `filled` of its quantity; once
+    /// `closed` its bid is gone and nothing more opens.
+    Distributed {
+        positions: Vec<DistributedPosition>,
+        filled: Quantity,
+        closed: bool,
+    },
+    /// The order failed, as the `failed` push said; final.
+    Failed {
+        reason: OrderFailure,
+    },
     Expired,
     Unknown,
 }
@@ -506,7 +546,7 @@ pub struct SponsoredTxToSignData {
 }
 
 /// Every change to a taker's order after `AcceptQuote`; drop one only if its `order_version`
-/// is lower than what you hold (equal versions apply). `confirmed` and `failed` end the order.
+/// is lower than what you hold (equal versions apply). `confirmed` and `failed` both end the order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderUpdateMessage {
     pub order_id: OrderId,
@@ -520,11 +560,11 @@ pub enum OrderState {
     Accepted,
     Submitted { transaction_signature: String },
     Confirmed { position_pda: Address32 },
-    Failed { reason: String },
+    Failed { reason: OrderFailure },
 }
 
 impl OrderState {
-    /// No further update can follow for this order.
+    /// No further update can follow for this order: `confirmed` or `failed`.
     #[must_use]
     pub const fn is_terminal(&self) -> bool {
         matches!(self, Self::Confirmed { .. } | Self::Failed { .. })
@@ -582,10 +622,11 @@ pub struct PositionOpenedEvent {
     pub market_pda: MarketId,
     pub maker_pda: Address32,
     pub taker_owner: Address32,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
+    /// The taker's legs.
+    pub terms: Terms,
     pub quantity: Quantity,
-    pub price: Price,
+    /// Quote atoms the taker paid (protocol fee included) or, negative, received.
+    pub premium_atoms: crate::SignedAtoms,
     pub order_id: OrderId,
 }
 
@@ -600,7 +641,6 @@ pub struct MarketCreatedEvent {
     pub quote_mint: Address32,
     #[serde_as(as = "UnixSeconds")]
     pub expiry_ts: SystemTime,
-    pub is_put: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -650,14 +690,23 @@ pub struct PositionSummaryData {
 pub struct PositionSummaryInfo {
     pub quote_mint: Address32,
     pub quote_decimals: u8,
-    pub premium_all_time: String,
-    pub premium_30d: String,
+    pub premium_all_time: Balance,
+    pub premium_30d: Balance,
     pub open_positions: u64,
     pub daily: Vec<DailyPositionPremium>,
+    pub realized_pnl: SignedAtoms,
+    pub settled_positions: u64,
+    pub wins: u64,
+    pub losses: u64,
+    pub break_even: u64,
+    pub premium_paid_all_time: Balance,
+    pub open_sold_positions: u64,
+    pub open_sold_collateral: Balance,
+    pub open_sold_annualized_premium: Balance,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DailyPositionPremium {
     pub day: String,
-    pub premium: String,
+    pub premium: Balance,
 }

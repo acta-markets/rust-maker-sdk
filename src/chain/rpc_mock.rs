@@ -171,3 +171,59 @@ impl ChainClient {
         (Self::from_rpc(rpc, Pubkey::new_unique()), calls)
     }
 }
+
+/// Reads from a fixed account set; transactions confirm and are kept as wire bytes.
+#[cfg(feature = "vault")]
+struct Ledger {
+    accounts: Accounts,
+    submission: Submission,
+    sent: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+}
+
+#[cfg(feature = "vault")]
+#[async_trait::async_trait]
+impl RpcSender for Ledger {
+    async fn send(&self, request: RpcRequest, params: Value) -> client_error::Result<Value> {
+        match request {
+            RpcRequest::GetAccountInfo
+            | RpcRequest::GetMultipleAccounts
+            | RpcRequest::GetProgramAccounts => self.accounts.send(request, params).await,
+            _ => {
+                if request == RpcRequest::SendTransaction {
+                    let bytes = STANDARD.decode(params[0].as_str().unwrap()).unwrap();
+                    self.sent.lock().unwrap().push(bytes);
+                }
+                self.submission.send(request, params).await
+            }
+        }
+    }
+    fn get_transport_stats(&self) -> RpcTransportStats {
+        RpcTransportStats::default()
+    }
+    fn url(&self) -> String {
+        "mock://ledger".into()
+    }
+}
+
+#[cfg(feature = "vault")]
+impl ChainClient {
+    pub(crate) fn with_ledger(
+        program_id: Pubkey,
+        accounts: impl IntoIterator<Item = (Pubkey, Account)>,
+    ) -> (Self, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+        let sent = std::sync::Arc::default();
+        let rpc = RpcClient::new_sender(
+            Ledger {
+                accounts: Accounts(accounts.into_iter().collect()),
+                submission: Submission {
+                    status: json!({"slot": 1, "confirmations": null, "err": null,
+                        "status": {"Ok": null}, "confirmationStatus": "confirmed"}),
+                    calls: std::sync::Arc::default(),
+                },
+                sent: std::sync::Arc::clone(&sent),
+            },
+            RpcClientConfig::with_commitment(CommitmentConfig::confirmed()),
+        );
+        (Self::from_rpc(rpc, program_id), sent)
+    }
+}

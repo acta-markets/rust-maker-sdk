@@ -110,6 +110,8 @@ mod tests {
         let mut data = vec![0; POSITION_LEN as usize];
         data[..2].copy_from_slice(&[POSITION_DISCRIMINATOR, version]);
         data[POSITION_OFFSET_STATUS] = status;
+        // A covered call at strike 1.
+        data[104] = 1;
         data[POSITION_OFFSET_HOLDER..POSITION_OFFSET_HOLDER + 32].copy_from_slice(maker.as_ref());
         account(program, data)
     }

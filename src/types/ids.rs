@@ -19,19 +19,24 @@ define_decimal_newtype!(
     Quantity
 );
 
-impl Price {
-    /// Subtract a floor-rounded per-unit fee, saturating at zero.
-    #[must_use]
-    pub fn after_fee_bps(self, bps: u16) -> Self {
-        let fee = u128::from(self.0) * u128::from(bps) / 10_000;
-        match u64::try_from(fee) {
-            Ok(fee) => Self::new(self.0.saturating_sub(fee)),
-            Err(_) => Self::new(0),
-        }
+define_decimal_newtype!(Nonce);
+define_numeric_newtype!(
+    @base
+    /// Signed atoms of a mint: positive, paid; a JSON decimal string on the wire.
+    SignedAtoms, i64
+);
+
+impl Serialize for SignedAtoms {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
     }
 }
 
-define_decimal_newtype!(Nonce);
+impl<'de> Deserialize<'de> for SignedAtoms {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::wire::deserialize_decimal_i64(deserializer).map(Self)
+    }
+}
 define_numeric_newtype!(RfqVersion, u64);
 define_numeric_newtype!(OrderVersion, u64);
 
@@ -40,7 +45,7 @@ impl OrderVersion {
     pub const ACCEPTED: Self = Self::new(1);
     /// The signed transaction has been submitted for execution.
     pub const SUBMITTED: Self = Self::new(2);
-    /// A locally final failure or expiry. A later chain confirmation may supersede failure.
+    /// A final failure or expiry.
     pub const FAILED: Self = Self::new(3);
     /// An authoritative on-chain confirmation.
     pub const CONFIRMED: Self = Self::new(4);
@@ -48,7 +53,6 @@ impl OrderVersion {
     pub const NOT_FOUND: Self = Self::new(0);
 }
 define_numeric_newtype!(Slot, u64);
-define_numeric_newtype!(ChainId, u64);
 define_numeric_newtype!(DurationSeconds, u64);
 define_decimal_newtype!(Volume);
 define_decimal_newtype!(Balance);
@@ -94,7 +98,20 @@ impl From<Decimals> for u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::OrderVersion;
+    use super::{OrderVersion, SignedAtoms};
+
+    #[test]
+    fn signed_atoms_are_canonical_decimal_strings() {
+        for bad in [r#""05""#, r#""-0""#, r#""+5""#, "5", r#""""#, r#""1.5""#] {
+            assert!(serde_json::from_str::<SignedAtoms>(bad).is_err(), "{bad}");
+        }
+        let atoms: SignedAtoms = serde_json::from_str(r#""-9223372036854775808""#).unwrap();
+        assert_eq!(atoms, SignedAtoms::new(i64::MIN));
+        assert_eq!(
+            serde_json::to_string(&SignedAtoms::new(-6)).unwrap(),
+            r#""-6""#
+        );
+    }
 
     #[test]
     fn order_version_ranks_match_wire_lifecycle_precedence() {
@@ -163,314 +180,7 @@ macro_rules! define_address_id {
 define_address_id!(MarketId);
 define_address_id!(UserId);
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    strum::IntoStaticStr,
-    strum::EnumString,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum PositionType {
-    CoveredCall,
-    CashSecuredPut,
-    CallSpread,
-    PutSpread,
-    CashPut,
-}
-
-impl Display for PositionType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.into())
-    }
-}
-
-impl PositionType {
-    pub const fn is_spread(self) -> bool {
-        matches!(self, Self::CallSpread | Self::PutSpread | Self::CashPut)
-    }
-    pub const fn is_put(self) -> bool {
-        matches!(self, Self::CashSecuredPut | Self::PutSpread | Self::CashPut)
-    }
-}
-
-/// The complete, hash-bound option terms carried by an RFQ, quote, position, or trade.
-///
-/// The tagged form prevents a physical option from carrying a second strike and
-/// prevents a spread from losing either strike during a wire round-trip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum OptionTerms {
-    /// Cash-settled put: wire strike K, execution legs (0, K).
-    CashPut {
-        strike: Strike,
-    },
-    CoveredCall {
-        strike: Strike,
-    },
-    CashSecuredPut {
-        strike: Strike,
-    },
-    CallSpread {
-        lower_strike: Strike,
-        upper_strike: Strike,
-    },
-    PutSpread {
-        lower_strike: Strike,
-        upper_strike: Strike,
-    },
-}
-
-impl OptionTerms {
-    pub const fn is_spread(self) -> bool {
-        self.position_type().is_spread()
-    }
-    /// Replace the physical strike (or spread lower strike), retaining the product and K2.
-    #[must_use]
-    pub const fn with_strike(self, strike: Strike) -> Self {
-        match self {
-            Self::CashPut { .. } => Self::CashPut { strike },
-            Self::CoveredCall { .. } => Self::CoveredCall { strike },
-            Self::CashSecuredPut { .. } => Self::CashSecuredPut { strike },
-            Self::CallSpread { upper_strike, .. } => Self::CallSpread {
-                lower_strike: strike,
-                upper_strike,
-            },
-            Self::PutSpread { upper_strike, .. } => Self::PutSpread {
-                lower_strike: strike,
-                upper_strike,
-            },
-        }
-    }
-
-    #[must_use]
-    pub const fn position_type(self) -> PositionType {
-        match self {
-            Self::CashPut { .. } => PositionType::CashPut,
-            Self::CoveredCall { .. } => PositionType::CoveredCall,
-            Self::CashSecuredPut { .. } => PositionType::CashSecuredPut,
-            Self::CallSpread { .. } => PositionType::CallSpread,
-            Self::PutSpread { .. } => PositionType::PutSpread,
-        }
-    }
-
-    #[must_use]
-    pub const fn strike(self) -> Strike {
-        match self {
-            Self::CashPut { strike } => strike,
-            Self::CoveredCall { strike } | Self::CashSecuredPut { strike } => strike,
-            Self::CallSpread { lower_strike, .. } | Self::PutSpread { lower_strike, .. } => {
-                lower_strike
-            }
-        }
-    }
-
-    #[must_use]
-    pub const fn upper_strike(self) -> Option<Strike> {
-        match self {
-            Self::CashPut { strike } => Some(strike),
-            Self::CoveredCall { .. } | Self::CashSecuredPut { .. } => None,
-            Self::CallSpread { upper_strike, .. } | Self::PutSpread { upper_strike, .. } => {
-                Some(upper_strike)
-            }
-        }
-    }
-
-    /// Convert public economic terms to the contract's four-product representation.
-    #[must_use]
-    pub const fn to_chain(self) -> ChainTerms {
-        match self {
-            Self::CoveredCall { strike } => ChainTerms::CoveredCall { strike },
-            Self::CashSecuredPut { strike } => ChainTerms::CashSecuredPut { strike },
-            Self::CallSpread {
-                lower_strike,
-                upper_strike,
-            } => ChainTerms::CallSpread {
-                lower_strike,
-                upper_strike,
-            },
-            Self::PutSpread {
-                lower_strike,
-                upper_strike,
-            } => ChainTerms::PutSpread {
-                lower_strike,
-                upper_strike,
-            },
-            Self::CashPut { strike } => ChainTerms::PutSpread {
-                lower_strike: Strike(0),
-                upper_strike: strike,
-            },
-        }
-    }
-
-    /// The sole normalization of a zero-lower chain put spread into a cash put.
-    #[must_use]
-    pub const fn from_chain(terms: ChainTerms) -> Self {
-        match terms {
-            ChainTerms::CoveredCall { strike } => Self::CoveredCall { strike },
-            ChainTerms::CashSecuredPut { strike } => Self::CashSecuredPut { strike },
-            ChainTerms::CallSpread {
-                lower_strike,
-                upper_strike,
-            } => Self::CallSpread {
-                lower_strike,
-                upper_strike,
-            },
-            ChainTerms::PutSpread {
-                lower_strike: Strike(0),
-                upper_strike,
-            } => Self::CashPut {
-                strike: upper_strike,
-            },
-            ChainTerms::PutSpread {
-                lower_strike,
-                upper_strike,
-            } => Self::PutSpread {
-                lower_strike,
-                upper_strike,
-            },
-        }
-    }
-
-    pub fn from_chain_parts(
-        product: ChainPositionType,
-        strike: Strike,
-        upper: Option<Strike>,
-    ) -> Result<Self, crate::spreads::SpreadError> {
-        ChainTerms::from_parts(product, strike, upper).map(Self::from_chain)
-    }
-}
-
-/// Contract discriminants only. Public products have no numeric conversion.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[repr(u8)]
-pub enum ChainPositionType {
-    CoveredCall = 0,
-    CashSecuredPut = 1,
-    CallSpread = 2,
-    PutSpread = 3,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("invalid chain position type value: {0}")]
-pub struct ChainPositionTypeParseError(pub u8);
-
-impl TryFrom<u8> for ChainPositionType {
-    type Error = ChainPositionTypeParseError;
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::CoveredCall),
-            1 => Ok(Self::CashSecuredPut),
-            2 => Ok(Self::CallSpread),
-            3 => Ok(Self::PutSpread),
-            _ => Err(ChainPositionTypeParseError(value)),
-        }
-    }
-}
-impl From<ChainPositionType> for u8 {
-    fn from(value: ChainPositionType) -> Self {
-        value as Self
-    }
-}
-impl ChainPositionType {
-    #[must_use]
-    pub const fn is_spread(self) -> bool {
-        matches!(self, Self::CallSpread | Self::PutSpread)
-    }
-    #[must_use]
-    pub const fn is_put(self) -> bool {
-        matches!(self, Self::CashSecuredPut | Self::PutSpread)
-    }
-    #[must_use]
-    pub const fn uses_quote_collateral(self) -> bool {
-        !matches!(self, Self::CoveredCall)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChainTerms {
-    CoveredCall {
-        strike: Strike,
-    },
-    CashSecuredPut {
-        strike: Strike,
-    },
-    CallSpread {
-        lower_strike: Strike,
-        upper_strike: Strike,
-    },
-    PutSpread {
-        lower_strike: Strike,
-        upper_strike: Strike,
-    },
-}
-impl ChainTerms {
-    pub fn from_parts(
-        product: ChainPositionType,
-        strike: Strike,
-        upper: Option<Strike>,
-    ) -> Result<Self, crate::spreads::SpreadError> {
-        match (product, upper) {
-            (ChainPositionType::CoveredCall, None) if strike.0 > 0 => {
-                Ok(Self::CoveredCall { strike })
-            }
-            (ChainPositionType::CashSecuredPut, None) if strike.0 > 0 => {
-                Ok(Self::CashSecuredPut { strike })
-            }
-            (ChainPositionType::CallSpread, Some(upper_strike))
-                if strike.0 > 0 && upper_strike > strike =>
-            {
-                Ok(Self::CallSpread {
-                    lower_strike: strike,
-                    upper_strike,
-                })
-            }
-            (ChainPositionType::PutSpread, Some(upper_strike)) if upper_strike > strike => {
-                Ok(Self::PutSpread {
-                    lower_strike: strike,
-                    upper_strike,
-                })
-            }
-            _ => Err(crate::spreads::SpreadError::InvalidStrikes),
-        }
-    }
-    #[must_use]
-    pub const fn position_type(self) -> ChainPositionType {
-        match self {
-            Self::CoveredCall { .. } => ChainPositionType::CoveredCall,
-            Self::CashSecuredPut { .. } => ChainPositionType::CashSecuredPut,
-            Self::CallSpread { .. } => ChainPositionType::CallSpread,
-            Self::PutSpread { .. } => ChainPositionType::PutSpread,
-        }
-    }
-    #[must_use]
-    pub const fn strike(self) -> Strike {
-        match self {
-            Self::CoveredCall { strike } | Self::CashSecuredPut { strike } => strike,
-            Self::CallSpread { lower_strike, .. } | Self::PutSpread { lower_strike, .. } => {
-                lower_strike
-            }
-        }
-    }
-    #[must_use]
-    pub const fn upper_strike(self) -> Option<Strike> {
-        match self {
-            Self::CoveredCall { .. } | Self::CashSecuredPut { .. } => None,
-            Self::CallSpread { upper_strike, .. } | Self::PutSpread { upper_strike, .. } => {
-                Some(upper_strike)
-            }
-        }
-    }
-}
-
-/// Taker direction committed in the signed order preimage.
+/// Taker direction of an indicative price request.
 #[derive(
     Debug,
     Clone,
@@ -500,7 +210,6 @@ impl TakerSide {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
-#[serde(deny_unknown_fields)]
 pub struct PositionRevision {
     pub slot: u64,
     pub transaction_index: u32,

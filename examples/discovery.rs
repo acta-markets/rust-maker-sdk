@@ -48,8 +48,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         request_id: uuid::Uuid::new_v4(),
                         market_pda: QueryFilter::All {},
                         underlying_mint: QueryFilter::All {},
-                        status: vec![PositionStatus::Open, PositionStatus::Funded],
-                        min_expiry_ts: TimeBound::Unbounded {},
+                        status: QueryFilter::Only {
+                            value: vec![PositionStatus::Open, PositionStatus::Funded],
+                        },
+                        min_expiry_ts: None,
                         limit: 100,
                         cursor: acta_maker_sdk::ws::types::Cursor::Start {},
                     })
@@ -60,11 +62,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         cursor: acta_maker_sdk::ws::types::Cursor::Start {},
                         limit: 200,
                         request_id: uuid::Uuid::new_v4(),
-                        underlying_mints: vec![],
-                        quote_mints: vec![],
-                        min_expiry_ts: TimeBound::Unbounded {},
-                        max_expiry_ts: TimeBound::Unbounded {},
-                        is_put: QueryFilter::All {},
+                        underlying_mints: MintScope::All {},
+                        quote_mints: MintScope::All {},
+                        min_expiry_ts: None,
+                        max_expiry_ts: None,
                     })
                     .await?;
 

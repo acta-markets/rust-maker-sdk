@@ -92,18 +92,9 @@ impl VaultRequestError {
                 },
                 _ => Some(Delivery::Unknown),
             },
-            Self::Session(ManagedWsError::NotReady | ManagedWsError::QueueFull)
-            | Self::Gated
-            | Self::SideNotPermitted
-            | Self::Transport(
-                SendAwaitError::SubscriptionPending
-                | SendAwaitError::NotReady
-                | SendAwaitError::NoCorrelationKey
-                | SendAwaitError::DuplicateInFlight
-                | SendAwaitError::TooManyPending { .. }
-                | SendAwaitError::QueueFull
-                | SendAwaitError::InvalidMessage(_),
-            ) => Some(Delivery::NotForwarded),
+            Self::Gated | Self::SideNotPermitted => Some(Delivery::NotForwarded),
+            Self::Session(error) if error.is_definitely_unsent() => Some(Delivery::NotForwarded),
+            Self::Transport(error) if error.is_definitely_unsent() => Some(Delivery::NotForwarded),
             Self::Session(_) | Self::Transport(_) | Self::UnexpectedResponse { .. } => {
                 Some(Delivery::Unknown)
             }
@@ -122,12 +113,21 @@ pub struct VaultOperatorClient {
 
 impl VaultOperatorClient {
     pub fn spawn(config: VaultOperatorConfig) -> Result<Self, VaultClientError> {
-        Ok(Self {
+        let client = Self {
             inner: spawn_managed_ws(config.managed)?,
             vault_pda: config.vault_pda,
             operator: config.operator,
             request_timeout: config.request_timeout,
-        })
+        };
+        #[cfg(feature = "chain-rpc")]
+        if let Some(cycle) = config.capital_cycle {
+            cycle.spawn(
+                client.vault_pda.into(),
+                Arc::clone(&client.operator),
+                client.subscribe_projections(),
+            );
+        }
+        Ok(client)
     }
 
     #[must_use]
@@ -185,11 +185,19 @@ impl VaultOperatorClient {
         self.inner.subscribe_vault_auth()
     }
 
+    /// See [`ManagedWsHandle::bind_rfq`].
+    ///
+    /// # Errors
+    /// See [`crate::BindRfqError`].
+    pub async fn bind_rfq(
+        &self,
+        rfq: &crate::ws::types::RfqBroadcastMessage,
+    ) -> Result<crate::RfqBinding, crate::BindRfqError> {
+        self.inner.bind_rfq(rfq).await
+    }
+
     pub fn sign_quote(&self, quote: &QuoteBuilder<'_>) -> Result<QuoteMessage, QuoteBuildError> {
-        quote
-            .clone()
-            .maker_owner(self.vault_pda)
-            .sign(self.operator.as_ref())
+        quote.sign(self.vault_pda, self.operator.as_ref())
     }
 
     /// Send only in `connection_epoch`, the epoch whose recovery the strategy
@@ -244,12 +252,13 @@ impl VaultOperatorClient {
         self.send(ClientMessage::CancelAllQuotes(payload)).await
     }
 
-    /// Resolves on the server's receipt; `RfqCreated` still arrives as a push.
+    /// Resolves on the server's receipt; `RfqCreated` still arrives as a push. A package whose
+    /// side the price decides is checked against the vault's permissions per quote instead.
     pub async fn rfq_request(&self, payload: RfqRequestMessage) -> Result<(), VaultRequestError> {
-        let buy = payload.side.is_taker_buy();
-        if self
-            .permissions()
-            .is_some_and(|p| !if buy { p.can_buy() } else { p.can_sell() })
+        if let Some(buy) = payload.terms.taker_holds()
+            && self
+                .permissions()
+                .is_some_and(|p| !if buy { p.can_buy() } else { p.can_sell() })
         {
             return Err(VaultRequestError::SideNotPermitted);
         }
@@ -264,7 +273,9 @@ impl VaultOperatorClient {
         self.command(ClientMessage::AcceptQuote(payload)).await
     }
 
-    /// Signs only if the served transaction opens exactly `intent` within `bounds`.
+    /// Signs only if the served transaction opens exactly `intent` within `bounds`. The server
+    /// serves a transaction only to the RFQ's taker, so `intent` is `Sale`, `BetweenVaults`,
+    /// `Purchase` or `PurchaseFromVault`; [`Self::trade_rfq`] runs that whole path.
     pub fn verify_and_sign_sponsored_tx(
         &self,
         to_sign: &SponsoredTxToSignData,
@@ -511,5 +522,26 @@ const fn accepted(message: &ServerMessage) -> Option<()> {
             ..
         }) => Some(()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_that_never_reached_the_socket_was_not_forwarded() {
+        for error in [
+            VaultRequestError::Session(ManagedWsError::NotSent),
+            VaultRequestError::Transport(SendAwaitError::NotSent),
+        ] {
+            assert_eq!(error.delivery(), Some(Delivery::NotForwarded));
+        }
+        for error in [
+            VaultRequestError::Session(ManagedWsError::Disconnected),
+            VaultRequestError::Transport(SendAwaitError::Disconnected),
+        ] {
+            assert_eq!(error.delivery(), Some(Delivery::Unknown));
+        }
     }
 }

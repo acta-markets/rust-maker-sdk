@@ -236,11 +236,11 @@ async fn session(
                     bound,
                     "subscribe",
                     ws.send(&ClientMessage::Subscribe(SubscribeData {
-                        products: crate::ProductSet::ALL,
+                        shapes: crate::ShapeSet::ALL,
                         request_id: subscribe_id,
                         channels: vec![WsChannel::Vaults],
-                        underlying_mints: vec![],
-                        quote_mints: vec![],
+                        underlying_mints: crate::ws::types::MintScope::All {},
+                        quote_mints: crate::ws::types::MintScope::All {},
                     })),
                 )
                 .await?;
@@ -483,11 +483,23 @@ mod tests {
                 min_quote_validity_seconds: 100,
                 settlement_buffer_seconds: 90,
                 rate_limits: crate::ws::types::WsRateLimits {
-                    connection: crate::ws::types::RateLimit::Unlimited,
-                    wallet: crate::ws::types::RateLimit::Unlimited,
-                    rfqs: crate::ws::types::RateLimit::Unlimited,
-                    queries: crate::ws::types::RateLimit::Unlimited,
-                    liquidity_provider: crate::ws::types::ProviderRateLimit::NotApplicable,
+                    connection: crate::ws::types::RateLimit {
+                        per_second: 0,
+                        burst: 0,
+                    },
+                    wallet: crate::ws::types::RateLimit {
+                        per_second: 0,
+                        burst: 0,
+                    },
+                    rfqs: crate::ws::types::RateLimit {
+                        per_second: 0,
+                        burst: 0,
+                    },
+                    queries: crate::ws::types::RateLimit {
+                        per_second: 0,
+                        burst: 0,
+                    },
+                    liquidity_provider: None,
                 },
             }),
         )

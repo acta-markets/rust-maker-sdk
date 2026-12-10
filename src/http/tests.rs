@@ -3,16 +3,13 @@ use std::net::TcpListener;
 
 use serde_json::Value;
 
-use super::types::{
-    Atoms, DepositWindow, ExposureDecimals, ExposureSpot, Moneyness, PositionClose, VaultBalances,
-    VaultGeneration, VaultMetadataState, VaultStaging, VaultStatsState, VaultTvl, WindowReturn,
-};
 use super::types::{MarketsResponse, TokensResponse, VaultPositionsResponse, VaultsResponse};
+use super::types::{PositionClose, VaultStaging, VaultStatsState, VaultTvl};
 use super::{
-    CountLimit, HttpClient, HttpError, MarketFilter, TokenProgramKind, VaultCapacity,
-    VaultExposure, VaultLeg, VaultPositionProduct, VaultPositionRole, VaultPositionStatus,
-    VaultPositionType, Venue,
+    HttpClient, HttpError, MarketFilter, TokenProgramKind, VaultExposure, VaultLeg,
+    VaultPositionRole, VaultPositionStatus, Venue,
 };
+use crate::SignedAtoms;
 use crate::ws::types::MarketStatus;
 use crate::ws::types::TokenRole;
 
@@ -34,6 +31,35 @@ fn round_trip<T: serde::de::DeserializeOwned + serde::Serialize>(json: &str) -> 
     decoded
 }
 
+fn with_extra_fields(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.values_mut().for_each(with_extra_fields);
+            let _ = map.insert("future_field".into(), 1.into());
+        }
+        Value::Array(items) => items.iter_mut().for_each(with_extra_fields),
+        _ => {}
+    }
+}
+
+fn ignores_extra_fields<T: serde::de::DeserializeOwned + serde::Serialize>(json: &str) {
+    let expected: Value = serde_json::from_str(json).unwrap();
+    let mut extended = expected.clone();
+    with_extra_fields(&mut extended);
+    let decoded: T = serde_json::from_value(extended).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), expected);
+}
+
+#[test]
+fn responses_ignore_unknown_fields_at_every_level() {
+    ignores_extra_fields::<VaultsResponse>(VAULTS);
+    ignores_extra_fields::<VaultExposure>(EXPOSURE);
+    ignores_extra_fields::<MarketsResponse>(MARKETS);
+    ignores_extra_fields::<Venue>(VENUE);
+    ignores_extra_fields::<TokensResponse>(TOKENS);
+    ignores_extra_fields::<VaultPositionsResponse>(POSITIONS);
+}
+
 #[test]
 fn vaults_round_trip_the_backend_shape() {
     let response: VaultsResponse = round_trip(VAULTS);
@@ -42,81 +68,67 @@ fn vaults_round_trip_the_backend_shape() {
     };
     assert_eq!(full.second_token_program, TokenProgramKind::Token2022);
     assert_eq!(full.phase, "active");
-    assert_eq!(
-        full.capacity,
-        VaultCapacity::Limited {
-            cap_limit: 1000,
-            remaining: 860
-        }
-    );
+    assert_eq!(full.cap_limit, 1000);
     assert_eq!(
         full.tvl_usd,
-        VaultTvl::Priced {
+        Some(VaultTvl {
             value_1e9: 18000,
             price_published_at: unix(1_702_600_050)
-        }
+        })
     );
+    let staging = full.staging.clone().expect("staged");
     assert_eq!(
-        full.staging,
-        VaultStaging::Staged {
-            mint: full_staging_mint(full),
+        staging,
+        VaultStaging {
+            mint: staging.mint,
             from_leg: VaultLeg::Second,
             amount: 70,
             staged_at: unix(1_700_000_050),
             generation: 2,
         }
     );
-    let VaultStatsState::Current { generation, .. } = &full.stats else {
-        panic!("current stats");
-    };
-    let VaultGeneration::Covered {
-        premium,
-        fees,
-        depositors,
-        performance,
+    let VaultStatsState::Current {
+        generation: Some(generation),
         ..
-    } = generation
+    } = &full.stats
     else {
-        panic!("covered generation");
+        panic!("current stats with a generation");
     };
-    assert_eq!(*depositors, 11);
-    assert_eq!(premium[0].generation.paid, Atoms::Available { atoms: 7 });
-    assert_eq!(premium[1].generation.paid, Atoms::Unavailable {});
-    assert_eq!(fees.realized_fee_value, 6);
-    assert_eq!(performance.returns.d7, WindowReturn::InsufficientHistory {});
-    assert!(matches!(
-        performance.returns.d30,
-        WindowReturn::Available { return_pct, .. } if return_pct == 1.5
-    ));
+    assert_eq!(generation.started_at, Some(unix(1_700_000_100)));
+    assert_eq!(generation.depositors, 11);
+    assert_eq!(generation.premium[0].generation.paid, 7);
+    assert_eq!(generation.premium[1].generation.paid, 2);
+    assert_eq!(generation.fees.realized_fee_value, 6);
+    let performance = &generation.performance;
+    assert_eq!(performance.returns.d7, None);
+    assert_eq!(
+        performance.returns.d30.as_ref().map(|r| r.return_pct),
+        Some(1.5)
+    );
+    assert_eq!(performance.apy_90d, None);
+    assert_eq!(performance.losing_cycles, Some(1));
     assert_eq!(performance.cycles_completed, 4);
-    let VaultMetadataState::Set(metadata) = &full.metadata else {
-        panic!("metadata");
-    };
+    let metadata = full.metadata.as_ref().expect("metadata");
     assert_eq!(
         (metadata.name.as_str(), metadata.twitter.as_deref()),
         ("SOL vault", Some("acta_markets"))
     );
+    assert_eq!(metadata.featured, None);
 
-    assert_eq!(minimal.metadata, VaultMetadataState::None {});
-    assert_eq!(minimal.staging, VaultStaging::None {});
-    assert_eq!(minimal.balances, VaultBalances::Unobserved {});
-    assert_eq!(minimal.deposit_window, DepositWindow::Unset {});
-    assert_eq!(minimal.capacity, VaultCapacity::Unlimited {});
-    assert_eq!(minimal.tvl_usd, VaultTvl::Unpriced {});
+    assert_eq!(minimal.active_expiry_ts, None);
+    assert_eq!(minimal.metadata, None);
+    assert_eq!(minimal.staging, None);
+    assert_eq!(minimal.balances, None);
+    assert_eq!(minimal.deposit_window_set_at, None);
+    assert_eq!(minimal.cap_limit, 0);
+    assert_eq!(minimal.tvl_usd, None);
     assert!(matches!(
         minimal.stats,
         VaultStatsState::Current {
-            generation: VaultGeneration::None {},
+            generation: None,
             ..
         }
     ));
-}
-
-fn full_staging_mint(vault: &super::Vault) -> crate::Address32 {
-    match vault.staging {
-        VaultStaging::Staged { mint, .. } => mint,
-        VaultStaging::None {} => panic!("staged"),
-    }
 }
 
 #[test]
@@ -127,20 +139,14 @@ fn vault_exposure_round_trips_the_backend_shape() {
         panic!("three positions");
     };
     assert_eq!(call.role, VaultPositionRole::Writer);
-    assert!(matches!(
-        call.moneyness,
-        Moneyness::Available { itm: true, .. }
-    ));
-    assert_eq!(call.intrinsic, Atoms::Available { atoms: -20_000_000 });
-    assert_eq!(put.position_type, VaultPositionType::CashSecuredPut);
+    assert!(call.moneyness.is_some_and(|m| m.itm));
+    assert_eq!(call.intrinsic, Some(-20_000_000));
+    assert_eq!(put.terms.legs()[0].kind, crate::LegKind::Put);
     assert_eq!(put.status, VaultPositionStatus::Funded);
-    assert_eq!(unpriced.spot, ExposureSpot::Unpriced {});
-    assert_eq!(unpriced.decimals, ExposureDecimals::Unknown {});
-    assert_eq!(
-        exposure.totals[0].outstanding_intrinsic,
-        Atoms::Available { atoms: -10_000_000 }
-    );
-    assert_eq!(exposure.totals[1].notional_at_strike, Atoms::Unavailable {});
+    assert_eq!(unpriced.spot, None);
+    assert_eq!(unpriced.decimals, None);
+    assert_eq!(exposure.totals[0].outstanding_intrinsic, Some(-10_000_000));
+    assert_eq!(exposure.totals[1].notional_at_strike, None);
 }
 
 #[test]
@@ -151,13 +157,11 @@ fn markets_round_trip_the_backend_shape() {
     };
     assert_eq!(finalized.status, MarketStatus::Finalized);
     assert_eq!(
-        finalized.settlement,
-        crate::ws::types::Settlement::Fixed {
-            price: crate::types::Price::new(150_000_000_000)
-        }
+        finalized.settlement_price,
+        Some(crate::types::Price::new(150_000_000_000))
     );
     assert_eq!(active.status, MarketStatus::Active);
-    assert_eq!(active.settlement, crate::ws::types::Settlement::Pending);
+    assert_eq!(active.settlement_price, None);
 }
 
 #[test]
@@ -165,7 +169,7 @@ fn venue_round_trips_the_backend_shape() {
     let venue: Venue = round_trip(VENUE);
     assert_eq!(venue.min_quote_validity_seconds, 60);
     assert_eq!(venue.max_rfq_timeout_seconds, 120);
-    assert_eq!(venue.max_quotes_per_rfq, CountLimit::Limited { value: 50 });
+    assert_eq!(venue.max_quotes_per_rfq, 50);
 }
 
 #[test]
@@ -196,43 +200,36 @@ fn vault_positions_round_trip_the_backend_shape() {
         panic!("two positions");
     };
     assert_eq!(put.role, VaultPositionRole::Writer);
-    assert_eq!(put.position_type, VaultPositionType::CashSecuredPut);
+    assert_eq!(put.terms.physical_single().unwrap().ratio, -1);
     assert_eq!(put.status, VaultPositionStatus::Funded);
     assert_eq!(call.role, VaultPositionRole::Holder);
+    assert_eq!(
+        (put.premium_atoms, call.premium_atoms),
+        (SignedAtoms::new(-12_500_000), SignedAtoms::new(7))
+    );
     assert!(matches!(
         call.close,
-        PositionClose::Closed { is_otm: true, .. }
+        PositionClose::Settled {
+            settlement: crate::ws::types::PositionSettlement::Cash { settlement_price, received },
+            ..
+        } if received.quote == crate::types::ids::Balance::new(14)
+            && settlement_price == crate::types::ids::Price::new(950)
     ));
     assert!(response.next_cursor.is_some());
 
-    assert_eq!(put.product, VaultPositionProduct::Physical {});
+    assert_eq!(
+        call.collateral,
+        crate::ws::types::Collateral::Quote {
+            atoms: crate::types::ids::Balance::new(0)
+        }
+    );
+    assert_eq!(call.terms.settlement(), crate::Settlement::Cash);
 
     let mut value: Value = serde_json::from_str(POSITIONS).unwrap();
-    value["positions"][0]["product"] = serde_json::json!({
-        "type": "spread",
-        "upper_strike": "160000000000",
-        "collateral": "20000000",
-    });
-    for (wire, kind) in [
-        ("call_spread", VaultPositionType::CallSpread),
-        ("put_spread", VaultPositionType::PutSpread),
-        ("cash_put", VaultPositionType::CashPut),
-    ] {
-        value["positions"][0]["position_type"] = wire.into();
-        let response: VaultPositionsResponse = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(response.positions[0].position_type, kind);
-        assert_eq!(
-            response.positions[0].product,
-            VaultPositionProduct::Spread {
-                upper_strike: 160_000_000_000,
-                collateral: 20_000_000,
-            }
-        );
-    }
     let _ = value["positions"][0]
         .as_object_mut()
         .unwrap()
-        .remove("product");
+        .remove("collateral");
     assert!(serde_json::from_value::<VaultPositionsResponse>(value).is_err());
 }
 
@@ -284,7 +281,7 @@ async fn client_reads_public_routes() {
     let client = HttpClient::new(base).unwrap();
     assert_eq!(client.vaults().await.unwrap().len(), 2);
     let vault = client.vault(crate::Address32::new([0; 32])).await.unwrap();
-    assert_eq!(vault.metadata, VaultMetadataState::None {});
+    assert_eq!(vault.metadata, None);
     assert_eq!(
         client
             .markets(&MarketFilter::default())
@@ -374,16 +371,13 @@ async fn reference_reads_revalidate_with_etag() {
     let client = HttpClient::new(base).unwrap();
     let filter = MarketFilter {
         active: Some(true),
-        is_put: Some(false),
         ..MarketFilter::default()
     };
     let first = client.markets(&filter).await.unwrap();
     let second = client.markets(&filter).await.unwrap();
     assert_eq!(first, second);
     let requests = server.join().unwrap();
-    assert!(
-        requests[0].starts_with("get /api/v1/markets?is_put=false&active=true&limit=200 http/")
-    );
+    assert!(requests[0].starts_with("get /api/v1/markets?active=true&limit=200 http/"));
     assert!(!requests[0].contains("if-none-match"));
     assert!(requests[1].contains("if-none-match: \"m1\""));
 }
@@ -399,7 +393,7 @@ fn venue_requires_max_page_size() {
 async fn vault_requests_page_at_the_route_maximum() {
     let row = |wallet: &str| {
         serde_json::json!({
-            "wallet": wallet, "shares": "90", "created_at": 1, "transaction": { "type": "unknown" },
+            "wallet": wallet, "shares": "90", "created_at": 1, "transaction_signature": null,
         })
     };
     let (base, server) = serve(vec![
@@ -426,7 +420,7 @@ async fn vault_requests_page_at_the_route_maximum() {
 #[tokio::test]
 async fn vault_cycles_decode_a_running_cycle() {
     let cycle = serde_json::json!({
-        "cycle_number": 4, "capital_generation": { "type": "known", "generation": 0 },
+        "cycle_number": 4, "capital_generation": 0,
         "expiry_ts": 1793606400, "started_at": 1793520522, "share_price_start": "1028295748",
         "equity_start": "5141478741", "state": { "type": "running" },
         "positions_opened": 19, "positions_settled": 0,
@@ -457,7 +451,7 @@ fn vault_obligations_decode_the_served_shape() {
                 "wallet": "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T",
                 "amount": "1000000",
                 "created_at": 10,
-                "transaction": {"type": "unknown"}
+                "transaction_signature": null
             }],
             "next_cursor": "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T"
         },
@@ -488,6 +482,22 @@ fn vault_obligations_decode_the_served_shape() {
     );
 }
 
+#[tokio::test]
+async fn vault_swaps_page_at_the_server_maximum_of_100() {
+    let (base, server) = serve(vec![(
+        "200 OK",
+        serde_json::json!({ "swaps": [], "next_cursor": null }).to_string(),
+    )]);
+    let client = HttpClient::new(base).unwrap();
+    let swaps = client
+        .vault_swaps(crate::Address32::new([0; 32]))
+        .await
+        .unwrap();
+    assert!(swaps.is_empty());
+    let paths = server.join().unwrap();
+    assert!(paths[0].ends_with("/swaps?limit=100"), "{paths:?}");
+}
+
 #[test]
 fn vault_swap_records_decode_both_kinds() {
     let body = serde_json::json!({
@@ -500,7 +510,7 @@ fn vault_swap_records_decode_both_kinds() {
                 "amount_in": "6571427",
                 "amount_out": "91146091",
                 "created_at": 50,
-                "transaction": {"type": "known", "signature": "sig"}
+                "transaction_signature": "sig"
             },
             {
                 "id": "8",
@@ -510,7 +520,7 @@ fn vault_swap_records_decode_both_kinds() {
                 "amount_in": "1",
                 "amount_out": "1",
                 "created_at": 40,
-                "transaction": {"type": "known", "signature": "sig2"}
+                "transaction_signature": "sig2"
             }
         ],
         "next_cursor": null
@@ -547,4 +557,30 @@ async fn vault_position_reads_one_row() {
             "/api/v1/vaults/11111111111111111111111111111111/positions/11111111111111111111111111111111"
         ]
     );
+}
+
+#[test]
+fn a_liquidated_vault_position_carries_the_fixing_and_received() {
+    let close = serde_json::json!({
+        "type": "liquidated",
+        "closed_at": 12,
+        "settlement_price": "950",
+        "received": {"underlying": "0", "quote": "14"}
+    });
+    let parsed: PositionClose = serde_json::from_value(close.clone()).unwrap();
+    assert!(matches!(
+        parsed,
+        PositionClose::Liquidated { settlement_price, received, .. }
+            if settlement_price == crate::types::ids::Price::new(950)
+                && received.quote == crate::types::ids::Balance::new(14)
+    ));
+    assert_eq!(serde_json::to_value(parsed).unwrap(), close);
+    for field in ["settlement_price", "received"] {
+        let mut missing = close.clone();
+        let _ = missing.as_object_mut().unwrap().remove(field);
+        assert!(
+            serde_json::from_value::<PositionClose>(missing).is_err(),
+            "{field}"
+        );
+    }
 }

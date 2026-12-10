@@ -16,12 +16,9 @@ pub mod errors;
 pub mod expiry;
 pub mod ids;
 pub mod invite;
-pub mod products;
-pub use products::{InvalidProductSet, ProductSet};
 pub mod unix_time;
 pub mod vault;
 
-pub use amounts::{PhysicalPremium, physical_premium, total_premium_quote_atoms};
 pub use domain::*;
 pub use errors::*;
 pub use expiry::QuoteExpiry;

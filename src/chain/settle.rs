@@ -2,14 +2,13 @@ use crate::chain::ix::{
     ASSOCIATED_TOKEN_PROGRAM_ID, SYSTEM_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID,
     derive_associated_token_address as ata, position_pda,
 };
-use crate::{
-    PositionType,
-    chain::{ChainError, MarketInfo, PositionInfo, PositionStatus},
-};
+use crate::chain::{ChainError, MarketInfo, PositionInfo, PositionStatus};
+use crate::terms::PositionType;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 
-/// Settles a position from its maker side: on a sell the maker holds (a vault may write); on a
+/// Settles a physical option or cash structure from its maker side (the keeper settles
+/// collars): on a sell the maker holds (a vault may write); on a
 /// buy the maker or a vault writes and a wallet holds. `maker_owner` signs and pays rent.
 pub fn build_settle_position_ix(
     program_id: Pubkey,
@@ -17,10 +16,13 @@ pub fn build_settle_position_ix(
     position: &PositionInfo,
     market: &MarketInfo,
 ) -> Result<Instruction, ChainError> {
-    let buy = position.side.is_taker_buy();
+    let buy = position.taker_is_holder;
     require_maker_side(maker_owner, position)?;
-    if position.terms.is_spread() {
-        return crate::chain::spreads::build_cash_settle_ix(
+    if position.terms.position_type() == PositionType::Collar {
+        return Err(ChainError::InvalidSettlementState);
+    }
+    if position.terms.position_type() == PositionType::Structure {
+        return crate::chain::structures::build_cash_settle_ix(
             program_id,
             maker_owner,
             position,
@@ -30,19 +32,11 @@ pub fn build_settle_position_ix(
     if position.flags & !7 != 0 || position.flags2 != 0 || position.flags3 != 0 {
         return Err(ChainError::InvalidAccountData);
     }
-    let market_pda = crate::quote::market_pda(
-        &program_id,
-        &market.underlying_mint,
-        &market.quote_mint,
-        market.expiry_ts,
-        market.is_put,
-    );
+    let market_pda = market.address(&program_id);
     if market_pda != position.market_pda {
         return Err(ChainError::Identity("position market"));
     }
-    if !market.is_finalized
-        || market.is_put != (position.terms.position_type() == PositionType::CashSecuredPut)
-    {
+    if !market.is_finalized || position.terms.position_type().has_legs() {
         return Err(ChainError::InvalidSettlementState);
     }
     for program in [
@@ -105,9 +99,9 @@ pub fn settle_position_sequence(
     position: &PositionInfo,
     market: &MarketInfo,
 ) -> Result<Vec<Instruction>, ChainError> {
-    if position.terms.is_spread() {
+    if position.terms.position_type() == PositionType::Structure {
         require_maker_side(maker_owner, position)?;
-        return crate::chain::spreads::cash_settle_sequence(
+        return crate::chain::structures::cash_settle_sequence(
             program_id,
             maker_owner,
             position,
@@ -119,7 +113,7 @@ pub fn settle_position_sequence(
     let mut instructions = Vec::with_capacity(3);
     // Each wallet that receives tokens needs its ATA; a vault side pays into its own legs.
     let funded = position.status == PositionStatus::Funded;
-    if position.flags & 1 == 0 && (funded || position.side.is_taker_buy()) {
+    if position.flags & 1 == 0 && (funded || position.taker_is_holder) {
         instructions.push(create_destination_ata(
             maker_owner,
             position.writer,
@@ -142,7 +136,7 @@ pub fn settle_position_sequence(
 /// The maker side: the holder on a sell, the writer on a buy. A vault writer may be settled by
 /// any signer; a vault holder settles through the vault route instead.
 fn require_maker_side(maker_owner: Pubkey, position: &PositionInfo) -> Result<(), ChainError> {
-    let ok = if position.side.is_taker_buy() {
+    let ok = if position.taker_is_holder {
         position.flags & 1 != 0 || position.writer == maker_owner
     } else {
         position.flags & 2 == 0 && position.holder == maker_owner
@@ -155,10 +149,10 @@ fn require_maker_side(maker_owner: Pubkey, position: &PositionInfo) -> Result<()
 }
 
 fn is_otm(position: &PositionInfo, market: &MarketInfo) -> bool {
-    if market.is_put {
-        market.settlement_price >= position.terms.strike().value()
+    if position.terms.position_type() == PositionType::CashSecuredPut {
+        market.settlement_price >= position.terms.strike()
     } else {
-        market.settlement_price <= position.terms.strike().value()
+        market.settlement_price <= position.terms.strike()
     }
 }
 
@@ -175,13 +169,14 @@ struct Destinations {
 fn destinations(position: &PositionInfo, market: &MarketInfo) -> Destinations {
     let underlying = (market.underlying_mint, market.underlying_token_program_id);
     let quote = (market.quote_mint, market.quote_token_program_id);
-    let (collateral, settlement) = if market.is_put {
+    let (collateral, settlement) = if position.terms.position_type() == PositionType::CashSecuredPut
+    {
         (quote, underlying)
     } else {
         (underlying, quote)
     };
     let otm = is_otm(position, market);
-    let unfunded_buy = position.side.is_taker_buy() && position.status == PositionStatus::Open;
+    let unfunded_buy = position.taker_is_holder && position.status == PositionStatus::Open;
     Destinations {
         collateral,
         settlement,

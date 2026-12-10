@@ -1,8 +1,7 @@
 use solana_pubkey::Pubkey;
 
-use super::{VaultAccount, VaultManager, VaultOpenIntent, VaultOpenTerms};
+use super::{VaultAccount, VaultManager, VaultOpenIntent, VaultTradeTerms};
 use crate::chain::{ChainClient, ChainError, MakerInfo, maker_pda_with_program_id};
-use crate::types::TakerSide;
 
 const VAULT_DISCRIMINATOR: u8 = 9;
 
@@ -39,18 +38,18 @@ impl Counterparty {
         })
     }
 
-    /// The open `vault` signs when it trades `side` as taker with this counterparty.
+    /// The open `vault` signs when it trades `terms` as taker with this counterparty.
     #[must_use]
     pub fn open<'a>(
         &'a self,
         vault: &'a VaultManager,
         keeper: Pubkey,
-        side: TakerSide,
-        terms: VaultOpenTerms,
+        terms: VaultTradeTerms,
     ) -> VaultOpenIntent<'a> {
-        match side {
-            TakerSide::Sell => self.sale(vault, keeper, terms),
-            TakerSide::Buy => self.purchase(vault, keeper, terms),
+        if terms.taker_is_holder {
+            self.purchase(vault, keeper, terms)
+        } else {
+            self.sale(vault, keeper, terms)
         }
     }
 
@@ -60,7 +59,7 @@ impl Counterparty {
         &'a self,
         writer: &'a VaultManager,
         keeper: Pubkey,
-        terms: VaultOpenTerms,
+        terms: VaultTradeTerms,
     ) -> VaultOpenIntent<'a> {
         match self {
             Self::Maker {
@@ -88,7 +87,7 @@ impl Counterparty {
         &'a self,
         holder: &'a VaultManager,
         keeper: Pubkey,
-        terms: VaultOpenTerms,
+        terms: VaultTradeTerms,
     ) -> VaultOpenIntent<'a> {
         match self {
             Self::Maker {

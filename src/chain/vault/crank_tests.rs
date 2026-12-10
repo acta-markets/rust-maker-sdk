@@ -320,3 +320,54 @@ fn staging_blocks_equity_and_finalization_but_preserves_other_steps() {
         }
     }
 }
+
+fn account(phase: VaultPhase, safety: VaultSafety) -> super::VaultAccount {
+    let mut data = vec![0; super::VaultAccount::LEN];
+    data[..2].copy_from_slice(&[9, 1]);
+    let mut vault = super::VaultAccount::parse(&data).unwrap();
+    vault.phase = phase;
+    vault.safety = safety;
+    vault
+}
+
+#[test]
+fn closing_vault_finalizes_its_shutdown_once_the_capital_fallback_delay_passes() {
+    use super::{CapitalAction, next_action};
+    let mut vault = account(Idle, VaultSafety::Closing);
+    vault.closing_started_at = 1_000;
+    vault.capital_fallback_delay_secs = 600;
+    assert_eq!(next_action(&vault, FRESH, POLICY, 1_599), None);
+    assert_eq!(
+        next_action(&vault, FRESH, POLICY, 1_600),
+        Some(CapitalAction::FinalizeShutdown)
+    );
+    vault.staging.open = Some(super::VaultStagedSlot {
+        mint: Pubkey::new_unique(),
+        from_leg: crate::types::vault::VaultLeg::Main,
+        amount: 1,
+        staged_at: 1,
+    });
+    assert_eq!(next_action(&vault, FRESH, POLICY, 1_600), None);
+    vault.staging.open = None;
+    vault.pending_deposit_count = 1;
+    assert_eq!(
+        next_action(&vault, FRESH, POLICY, 1_600),
+        Some(CapitalAction::Step(CapitalStep::ProcessDeposits))
+    );
+}
+
+#[test]
+fn next_action_follows_the_deposit_window() {
+    use super::{CapitalAction, next_action};
+    let mut vault = account(Idle, Normal);
+    vault.accepting_deposits = true;
+    assert_eq!(next_action(&vault, open_for(179), POLICY, 0), None);
+    assert_eq!(
+        next_action(&vault, open_for(180), POLICY, 0),
+        Some(CapitalAction::Step(CapitalStep::CloseDeposits))
+    );
+    assert_eq!(
+        next_action(&account(Active, Normal), FRESH, POLICY, 0),
+        None
+    );
+}

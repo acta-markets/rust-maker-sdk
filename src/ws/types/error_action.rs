@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CapError, ClaimErrorReason, Delivery, InviteErrorReason, QuoteLockedReason, RateLimitReason,
-    ServerError, WsErrorCode,
+    CapError, ClaimErrorReason, Delivery, InviteErrorReason, RateLimitReason, ServerError,
+    WsErrorCode,
 };
 
 /// What a client does next after an error; the WS error catalog lists it per code.
@@ -50,7 +50,6 @@ impl WsErrorCode {
             | Self::ServerBusy
             | Self::InternalError
             | Self::TemporarilyUnavailable
-            | Self::ClockError
             | Self::HelloTimeout
             | Self::TooManyAuthAttempts
             | Self::VaultAuthorizationUnavailable
@@ -96,8 +95,8 @@ impl WsErrorCode {
             | Self::VaultAuthNotStarted
             | Self::VaultResumeNotSupported
             | Self::InvalidVaultSubscription
-            | Self::InvalidProducts
             | Self::SubscriptionScopeTooLarge
+            | Self::MintNotInScope
             | Self::InvalidLimit
             | Self::InvalidCursor
             | Self::InvalidTimeout
@@ -105,11 +104,10 @@ impl WsErrorCode {
             | Self::InvalidStrikeNotional
             | Self::InsufficientCollateral
             | Self::InvalidQuantitySizeRule
-            | Self::ProductNotAllowed
+            | Self::PackageNotAllowed
             | Self::InvalidStrikes
-            | Self::SpreadInvalidStrikes
-            | Self::SpreadTickViolation
-            | Self::SpreadPremiumInvalid
+            | Self::PackageInvalidStrikes
+            | Self::PackagePremiumInvalid
             | Self::QuoteIdentityMismatch
             | Self::InvalidVaultCounterparty
             | Self::InvalidSignedTx
@@ -153,10 +151,7 @@ impl ServerError {
             Self::Generic { code, .. } => code.action(),
             Self::Unauthenticated { .. } => Reauthenticate,
             Self::QuoteExpired | Self::SignatureTimeout => Refresh,
-            Self::QuoteLocked { reason } => match reason {
-                QuoteLockedReason::OrderSubmitted => Reconcile,
-                QuoteLockedReason::RfqLocked => Refresh,
-            },
+            Self::QuoteLocked { .. } => Reconcile,
             Self::OracleNotReady
             | Self::OraclePriceStale { .. }
             | Self::OraclePriceNotReady
@@ -182,6 +177,7 @@ impl ServerError {
                 | CapError::MakerPositionCapExceeded { .. }
                 | CapError::MakerNotionalCapExceeded { .. }
                 | CapError::MakerInsufficientBalance { .. }
+                | CapError::MakerBalanceEmpty { .. }
                 | CapError::QuoteNotionalCapExceeded { .. }
                 | CapError::MakerQuoteNotionalCapExceeded { .. }
                 | CapError::MakerQuoteLiabilityCapExceeded { .. } => FixRequest,

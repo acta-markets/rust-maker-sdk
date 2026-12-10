@@ -9,6 +9,7 @@ mod signer;
 mod state;
 #[cfg(feature = "test-helpers")]
 mod test_peer;
+mod tokens;
 mod tracker;
 mod writer;
 
@@ -40,6 +41,7 @@ pub(crate) use signer::ChallengeSigning;
 pub use state::{ManagedWsState, ManagedWsTerminationReason, WaitUntilReadyError};
 #[cfg(feature = "test-helpers")]
 pub use test_peer::ManagedWsTestPeer;
+pub use tokens::BindRfqError;
 use tracker::{AwaitRegistration, AwaitTracker};
 
 fn send_event(tx: &broadcast::Sender<ManagedWsEvent>, event: ManagedWsEvent) {
@@ -74,9 +76,8 @@ pub enum ManagedWsEvent {
         close: Option<ServerClose>,
     },
     Error(ManagedWsFailure),
-    /// A frame this SDK cannot decode. On `/maker` and `/vault` the SDK sends
-    /// `CancelAllQuotes` and reconnects; message receivers see `ManagedReceiveError::Gap`,
-    /// so rebuild state as after any gap.
+    /// A known frame this SDK cannot decode, such as one carrying a newer enum variant. The
+    /// session stays up; message receivers see `ManagedReceiveError::Gap`.
     UnreadableFrame(UnreadableFrame),
     Terminated(ManagedWsTerminationReason),
 }
@@ -123,6 +124,10 @@ pub enum ManagedWsError {
     SubscriptionPending,
     #[error("managed ws session is not ready")]
     NotReady,
+    /// The connection dropped before the frame reached the socket; nothing was sent.
+    #[error("managed ws is disconnected; the frame was not sent")]
+    NotSent,
+    /// The connection dropped while the frame was being written; it may have been sent.
     #[error("managed ws is disconnected")]
     Disconnected,
     #[error("websocket write timed out")]
@@ -142,6 +147,10 @@ pub enum SendAwaitError {
     SubscriptionPending,
     #[error("managed ws session is not ready")]
     NotReady,
+    /// The connection dropped before the request reached the socket; nothing was sent.
+    #[error("connection closed; the request was not sent")]
+    NotSent,
+    /// The connection dropped after the request was handed to the socket; it may have been sent.
     #[error("connection closed")]
     Disconnected,
     #[error("request timed out")]
@@ -158,6 +167,40 @@ pub enum SendAwaitError {
     QueueFull,
     #[error(transparent)]
     InvalidMessage(#[from] OutboundMessageError),
+}
+
+impl ManagedWsError {
+    /// Raised before the frame reached the socket: nothing was sent.
+    #[must_use]
+    pub const fn is_definitely_unsent(&self) -> bool {
+        matches!(
+            self,
+            Self::Closed
+                | Self::QueueFull
+                | Self::SubscriptionPending
+                | Self::NotReady
+                | Self::NotSent
+                | Self::InvalidMessage(_)
+        )
+    }
+}
+
+impl SendAwaitError {
+    /// Raised before the request reached the socket: nothing was sent.
+    #[must_use]
+    pub const fn is_definitely_unsent(&self) -> bool {
+        matches!(
+            self,
+            Self::SubscriptionPending
+                | Self::NotReady
+                | Self::NotSent
+                | Self::NoCorrelationKey
+                | Self::DuplicateInFlight
+                | Self::TooManyPending { .. }
+                | Self::QueueFull
+                | Self::InvalidMessage(_)
+        )
+    }
 }
 
 pub(crate) enum ManagedCommand {
@@ -191,6 +234,7 @@ pub struct ManagedWsHandle {
     task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     max_batch_quotes: usize,
     max_outbound_message_size: usize,
+    tokens: Arc<tokens::TokenBook>,
     #[cfg(any(test, feature = "test-helpers"))]
     next_inbound_sequence: Arc<AtomicU64>,
     #[cfg(any(test, feature = "test-helpers"))]
@@ -418,7 +462,7 @@ impl ManagedWsHandle {
             .map_err(|_| SendAwaitError::Timeout)?
             .is_err()
         {
-            return Err(SendAwaitError::Disconnected);
+            return Err(SendAwaitError::NotSent);
         }
         response.await
     }
@@ -443,7 +487,7 @@ impl ManagedWsHandle {
         match self.cmd_tx.try_send(command) {
             Ok(()) => Ok(response),
             Err(mpsc::error::TrySendError::Full(_)) => Err(SendAwaitError::QueueFull),
-            Err(mpsc::error::TrySendError::Closed(_)) => Err(SendAwaitError::Disconnected),
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(SendAwaitError::NotSent),
         }
     }
 
@@ -534,6 +578,7 @@ impl ManagedWsHandle {
                 task: Arc::new(tokio::sync::Mutex::new(None)),
                 max_batch_quotes: 50,
                 max_outbound_message_size: 1024 * 1024,
+                tokens: Arc::default(),
                 #[cfg(any(test, feature = "test-helpers"))]
                 next_inbound_sequence: Arc::new(AtomicU64::new(1)),
                 #[cfg(any(test, feature = "test-helpers"))]
@@ -595,6 +640,7 @@ pub fn spawn_managed_ws(config: ManagedWsConfig) -> Result<ManagedWsHandle, Mana
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (vault_auth_tx, vault_auth_rx) = watch::channel(None);
     let connection_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tokens = Arc::<tokens::TokenBook>::default();
 
     let session = session::run_managed_ws(
         config,
@@ -603,6 +649,7 @@ pub fn spawn_managed_ws(config: ManagedWsConfig) -> Result<ManagedWsHandle, Mana
             cancel_rx,
             gap_rx,
             connection_open: Arc::clone(&connection_open),
+            tokens: Arc::clone(&tokens),
         },
         messages_tx.clone(),
         events_tx.clone(),
@@ -641,6 +688,7 @@ pub fn spawn_managed_ws(config: ManagedWsConfig) -> Result<ManagedWsHandle, Mana
         task: Arc::new(tokio::sync::Mutex::new(Some(task))),
         max_batch_quotes,
         max_outbound_message_size,
+        tokens,
         #[cfg(any(test, feature = "test-helpers"))]
         next_inbound_sequence: Arc::new(AtomicU64::new(1)),
         #[cfg(any(test, feature = "test-helpers"))]

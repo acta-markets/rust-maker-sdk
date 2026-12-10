@@ -1,4 +1,4 @@
-//! Write taker buys: subscribe to `TakerBuyRfqs`, keep Maker PDA custody funded and
+//! Write taker buys: subscribe with `shapes: ShapeSet::PHYSICAL`, keep Maker PDA custody funded and
 //! quote asks. A buy's collateral leaves custody at open, so a short custody makes the
 //! server skip the RFQ (`maker_insufficient_balance`) before it reaches you.
 
@@ -13,8 +13,7 @@ use acta_maker_sdk::ws::maker::MakerQuoteClient;
 use acta_maker_sdk::ws::managed::*;
 use acta_maker_sdk::ws::types::*;
 use acta_maker_sdk::{
-    AtomicNonceGenerator, Nonce, Price, QuoteBuildError, QuoteExpiry, RfqBinding,
-    WS_PROTOCOL_VERSION,
+    AtomicNonceGenerator, Nonce, QuoteBuildError, QuoteExpiry, SignedPrice, WS_PROTOCOL_VERSION,
 };
 use solana_commitment_config::CommitmentConfig;
 use solana_keypair::{Keypair, read_keypair_file};
@@ -98,7 +97,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         url,
         HelloData {
             protocol_version: WS_PROTOCOL_VERSION.to_string(),
-            on_disconnect: OnDisconnect::KeepQuotes,
+            on_disconnect: OnDisconnect::CancelQuotes,
             client_name: "buy-writer".to_string(),
             client_version: env!("CARGO_PKG_VERSION").to_string(),
         },
@@ -107,64 +106,86 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .low_latency()
     .with_initial_subscribe(SubscribeData {
-        products: acta_maker_sdk::ProductSet::ALL,
+        shapes: acta_maker_sdk::ShapeSet::PHYSICAL,
         request_id: Uuid::new_v4(),
-        channels: vec![WsChannel::TakerBuyRfqs],
-        underlying_mints: vec![],
-        quote_mints: vec![],
+        channels: vec![WsChannel::Rfqs],
+        underlying_mints: MintScope::All {},
+        quote_mints: MintScope::All {},
     });
 
     let client = MakerQuoteClient::spawn(config)?;
     let mut rx = client.subscribe_messages();
     client.wait_until_ready().await?;
 
-    loop {
-        let msg = match rx.recv().await {
-            Ok(msg) => msg,
-            Err(ManagedReceiveError::Closed) => break,
-            Err(error) => return Err(format!("message stream failed: {error}").into()),
-        };
-        let epoch = msg.connection_epoch;
-        match msg.message() {
-            ServerMessage::RfqBroadcast(rfq) if rfq.side.is_taker_buy() => {
-                let valid_until =
-                    QuoteExpiry::after(lifetime).ok_or("system clock is before the Unix epoch")?;
-                // On a buy the taker pays this price; a writer quotes an ask.
-                let quote = match RfqBinding::from_broadcast_for_program(
-                    rfq,
-                    acta_maker_sdk::ACTA_PROGRAM_ID,
-                )?
-                .quote()
-                .maker_owner(maker_owner)
-                .price(Price::new(2_000_000_000))
-                .valid_until(valid_until)
-                .venue(&venue)
-                .nonce(Nonce::new(NONCE_GEN.next_u64()?))
-                .sign(signer_for_quotes.as_ref())
-                {
-                    Ok(quote) => quote,
-                    Err(QuoteBuildError::ValidUntilAfterMarketExpiry { .. }) => continue,
-                    Err(error) => return Err(error.into()),
-                };
-                match client.quote_in_epoch(quote, epoch).await {
-                    Ok(()) | Err(ManagedWsError::NotReady) => {}
-                    Err(error) => return Err(error.into()),
+    let quoting = async {
+        loop {
+            let msg = match rx.recv().await {
+                Ok(msg) => msg,
+                Err(ManagedReceiveError::Closed) => break,
+                Err(error) => return Err(format!("message stream failed: {error}").into()),
+            };
+            let epoch = msg.connection_epoch;
+            match msg.message() {
+                ServerMessage::RfqBroadcast(rfq) if rfq.terms.taker_holds() == Some(true) => {
+                    let valid_until = QuoteExpiry::after(lifetime)
+                        .ok_or("system clock is before the Unix epoch")?;
+                    let binding = match client.bind_rfq(rfq).await {
+                        Ok(binding) => binding,
+                        Err(error) => {
+                            tracing::warn!(%error, "RFQ skipped");
+                            continue;
+                        }
+                    };
+                    // The taker buys and pays: a positive price.
+                    let quote = match binding
+                        .quote(
+                            &venue,
+                            SignedPrice(2_000_000_000),
+                            valid_until,
+                            Nonce::new(NONCE_GEN.next_u64()?),
+                        )
+                        .sign(maker_owner, signer_for_quotes.as_ref())
+                    {
+                        Ok(quote) => quote,
+                        Err(
+                            QuoteBuildError::ValidUntilAfterMarketExpiry { .. }
+                            | QuoteBuildError::Terms(_)
+                            | QuoteBuildError::PremiumRoundsToZero { .. },
+                        ) => continue,
+                        Err(error) => return Err(error.into()),
+                    };
+                    match client.quote_in_epoch(quote, epoch).await {
+                        Ok(()) | Err(ManagedWsError::NotReady) => {}
+                        Err(error) => return Err(error.into()),
+                    }
                 }
+                ServerMessage::RfqSkipped(skipped) => {
+                    tracing::warn!(rfq = %skipped.rfq_id, cap = ?skipped.cap_detail, "skipped: top up custody");
+                    custody.top_up().await?;
+                }
+                ServerMessage::QuoteUpdate(QuoteUpdateMessage {
+                    rfq_id,
+                    state: QuoteState::Filled(_),
+                    ..
+                }) => {
+                    tracing::info!(rfq = %rfq_id, "buy written; collateral left custody");
+                    custody.top_up().await?;
+                }
+                _ => {}
             }
-            ServerMessage::RfqSkipped(skipped) => {
-                tracing::warn!(rfq = %skipped.rfq_id, cap = ?skipped.cap_detail, "skipped: top up custody");
-                custody.top_up().await?;
-            }
-            ServerMessage::QuoteUpdate(QuoteUpdateMessage {
-                rfq_id,
-                state: QuoteState::Filled(_),
-                ..
-            }) => {
-                tracing::info!(rfq = %rfq_id, "buy written; collateral left custody");
-                custody.top_up().await?;
-            }
-            _ => {}
         }
+        Ok::<(), Box<dyn std::error::Error>>(())
+    };
+    let result = tokio::select! {
+        result = quoting => result,
+        _ = tokio::signal::ctrl_c() => Ok(()),
+    };
+    if let Err(error) = client
+        .cancel_all_quotes(CancelAllQuotesMessage::default())
+        .await
+    {
+        tracing::warn!(%error, "cancel all quotes failed");
     }
-    Ok(())
+    client.close().await?;
+    result
 }

@@ -1,11 +1,14 @@
-use super::common::{Cursor, PositionStatus, QueryFilter, TimeBound};
+use super::common::{Cursor, MintScope, PositionStatus, QueryFilter};
 use crate::Address32;
+use crate::types::unix_time::UnixSeconds;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
 use uuid::Uuid;
 
-use crate::types::{MarketId, OptionTerms, OrderId, PositionType, Price, Quantity, TakerSide};
+use crate::terms::{LegKind, SignedPrice, Terms};
+use crate::types::{MarketId, OrderId, Quantity, TakerSide};
 
 #[serde_as]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -13,8 +16,9 @@ pub struct GetPositionsMessage {
     pub request_id: Uuid,
     pub market_pda: QueryFilter<Address32>,
     pub underlying_mint: QueryFilter<Address32>,
-    pub status: Vec<PositionStatus>,
-    pub min_expiry_ts: TimeBound,
+    pub status: QueryFilter<Vec<PositionStatus>>,
+    #[serde_as(as = "Option<UnixSeconds>", no_default)]
+    pub min_expiry_ts: Option<SystemTime>,
     pub limit: u32,
     pub cursor: Cursor,
 }
@@ -25,10 +29,10 @@ impl Default for GetPositionsMessage {
             request_id: Uuid::new_v4(),
             market_pda: QueryFilter::All {},
             underlying_mint: QueryFilter::All {},
-            status: Vec::new(),
+            status: QueryFilter::All {},
             limit: 50,
             cursor: Cursor::Start {},
-            min_expiry_ts: TimeBound::Unbounded {},
+            min_expiry_ts: None,
         }
     }
 }
@@ -93,10 +97,9 @@ pub struct CheckQuoteMessage {
     pub request_id: Uuid,
     pub market_pda: MarketId,
     pub quantity: Quantity,
-    /// Gross price per underlying unit in quote units, scaled by 1e9, as on `Quote`.
-    pub price: Price,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
+    /// The signed price per package unit, as on `Quote`.
+    pub price: SignedPrice,
+    pub terms: Terms,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,7 +133,6 @@ pub struct GetExpiriesMessage {
     pub request_id: Uuid,
     pub underlying_mint: QueryFilter<Address32>,
     pub quote_mint: QueryFilter<Address32>,
-    pub is_put: QueryFilter<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,8 +163,9 @@ pub struct GetMakerPositionsMessage {
     pub request_id: Uuid,
     pub market_pda: QueryFilter<Address32>,
     pub underlying_mint: QueryFilter<Address32>,
-    pub status: Vec<PositionStatus>,
-    pub min_expiry_ts: TimeBound,
+    pub status: QueryFilter<Vec<PositionStatus>>,
+    #[serde_as(as = "Option<UnixSeconds>", no_default)]
+    pub min_expiry_ts: Option<SystemTime>,
     /// Page size in `1..=200`; anything else is rejected with `invalid_limit`.
     pub limit: u32,
     pub cursor: Cursor,
@@ -201,11 +204,12 @@ pub struct GetMarketsForMakerMessage {
     pub limit: u32,
     pub cursor: Cursor,
     pub request_id: Uuid,
-    pub underlying_mints: Vec<Address32>,
-    pub quote_mints: Vec<Address32>,
-    pub min_expiry_ts: TimeBound,
-    pub max_expiry_ts: TimeBound,
-    pub is_put: QueryFilter<bool>,
+    pub underlying_mints: MintScope,
+    pub quote_mints: MintScope,
+    #[serde_as(as = "Option<UnixSeconds>", no_default)]
+    pub min_expiry_ts: Option<SystemTime>,
+    #[serde_as(as = "Option<UnixSeconds>", no_default)]
+    pub max_expiry_ts: Option<SystemTime>,
 }
 
 impl Default for GetMarketsForMakerMessage {
@@ -214,11 +218,10 @@ impl Default for GetMarketsForMakerMessage {
             request_id: Uuid::new_v4(),
             limit: crate::paging::MAX_PAGE_SIZE,
             cursor: Cursor::Start {},
-            underlying_mints: Vec::new(),
-            quote_mints: Vec::new(),
-            min_expiry_ts: TimeBound::Unbounded {},
-            max_expiry_ts: TimeBound::Unbounded {},
-            is_put: QueryFilter::All {},
+            underlying_mints: MintScope::All {},
+            quote_mints: MintScope::All {},
+            min_expiry_ts: None,
+            max_expiry_ts: None,
         }
     }
 }
@@ -244,7 +247,7 @@ pub struct GetIndicativePricesMessage {
     pub cursor: Cursor,
     pub request_id: Uuid,
     pub market_pda: MarketId,
-    pub position_type: PositionType,
+    pub kind: LegKind,
     pub side: TakerSide,
 }
 

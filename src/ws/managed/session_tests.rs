@@ -5,6 +5,8 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::ws::managed::tokens::TokenBook;
+
 use super::auth::AuthOutcome;
 use super::{
     AuthenticatedSessionEnd, InboundPublisher, SessionEnd, SessionFailure,
@@ -112,7 +114,7 @@ async fn vault_auth_binds_both_identities_before_either_signer() {
     )
     .with_vault_auth(
         crate::Address32::from_base58(&vault.clone()).expect("valid fixture"),
-        crate::ProductSet::ALL,
+        crate::ShapeSet::ALL,
     );
     let asynchronous = ManagedWsConfig::new_async(
         "ws://localhost/vault",
@@ -122,7 +124,7 @@ async fn vault_auth_binds_both_identities_before_either_signer() {
     )
     .with_vault_auth(
         crate::Address32::from_base58(&vault.clone()).expect("valid fixture"),
-        crate::ProductSet::ALL,
+        crate::ShapeSet::ALL,
     );
     let canonical = crate::ws::auth::test_vault_auth_challenge(&operator, &vault);
     let invalid = [
@@ -162,7 +164,7 @@ async fn canonical_vault_auth_signs_original_operator_challenge() {
     )
     .with_vault_auth(
         crate::Address32::from_base58(&vault.clone()).expect("valid fixture"),
-        crate::ProductSet::ALL,
+        crate::ShapeSet::ALL,
     );
     let challenge = crate::ws::auth::test_vault_auth_challenge(&signer.pubkey_base58(), &vault);
     let response = super::auth::build_auth_response(&config, &challenge)
@@ -203,11 +205,11 @@ fn config(url: String) -> ManagedWsConfig {
         crate::Address32::new([135; 32]),
     )
     .with_initial_subscribe(SubscribeData {
-        products: crate::ProductSet::ALL,
+        shapes: crate::ShapeSet::ALL,
         request_id: uuid::Uuid::new_v4(),
         channels: Vec::new(),
-        underlying_mints: vec![],
-        quote_mints: vec![],
+        underlying_mints: crate::ws::types::MintScope::All {},
+        quote_mints: crate::ws::types::MintScope::All {},
     })
 }
 
@@ -243,8 +245,8 @@ async fn readiness_recovers_initial_target_before_authoritative_reads() {
                 next_cursor: None,
                 request_id: actual.request_id,
                 channels: Vec::new(),
-                underlying_mints: vec![],
-                quote_mints: vec![],
+                underlying_mints: crate::ws::types::MintScope::All {},
+                quote_mints: crate::ws::types::MintScope::All {},
             }),
         )
         .await;
@@ -252,8 +254,11 @@ async fn readiness_recovers_initial_target_before_authoritative_reads() {
             panic!("expected desired Subscribe after GetSubscriptions");
         };
         assert_eq!(subscribe.channels, vec![WsChannel::Rfqs]);
-        assert_eq!(subscribe.underlying_mints, Vec::new());
-        assert_eq!(subscribe.quote_mints, Vec::new());
+        assert_eq!(
+            subscribe.underlying_mints,
+            crate::ws::types::MintScope::All {}
+        );
+        assert_eq!(subscribe.quote_mints, crate::ws::types::MintScope::All {});
         send_server(
             &mut socket,
             ServerMessage::Reply(crate::ws::types::ReplyMessage {
@@ -270,6 +275,18 @@ async fn readiness_recovers_initial_target_before_authoritative_reads() {
         let ClientMessage::GetMyQuotes(my_quotes) = receive_client(&mut socket).await else {
             panic!("expected GetMyQuotes after subscriptions recovery");
         };
+        let ClientMessage::GetTokens(tokens) = receive_client(&mut socket).await else {
+            panic!("expected GetTokens after the quote reads");
+        };
+        send_server(
+            &mut socket,
+            ServerMessage::Tokens(crate::ws::types::TokensData {
+                next_cursor: None,
+                request_id: tokens.request_id,
+                tokens: Vec::new(),
+            }),
+        )
+        .await;
         send_server(
             &mut socket,
             ServerMessage::ActiveRfqs(ActiveRfqsData {
@@ -295,11 +312,11 @@ async fn readiness_recovers_initial_target_before_authoritative_reads() {
         .await
         .expect("connect managed client");
     let config = config(format!("ws://{address}")).with_initial_subscribe(SubscribeData {
-        products: crate::ProductSet::ALL,
+        shapes: crate::ShapeSet::ALL,
         request_id: uuid::Uuid::new_v4(),
         channels: vec![WsChannel::Rfqs],
-        underlying_mints: vec![],
-        quote_mints: vec![],
+        underlying_mints: crate::ws::types::MintScope::All {},
+        quote_mints: crate::ws::types::MintScope::All {},
     });
     let (messages_tx, _messages_rx) = broadcast::channel(8);
     let mut sequence = 0;
@@ -307,6 +324,7 @@ async fn readiness_recovers_initial_target_before_authoritative_reads() {
         tx: &messages_tx,
         connection_epoch: 1,
         sequence: &mut sequence,
+        tokens: &TokenBook::default(),
     };
 
     let desired = DesiredSubscriptions::from_initial(config.initial_subscribe.as_ref());
@@ -343,8 +361,12 @@ async fn readiness_rejects_an_empty_live_quote_page_with_more_rows() {
                 next_cursor: None,
                 request_id: actual.request_id,
                 channels: vec![WsChannel::Trades],
-                underlying_mints: vec![crate::Address32::new([160; 32])],
-                quote_mints: vec![crate::Address32::new([160; 32])],
+                underlying_mints: crate::ws::types::MintScope::Only {
+                    mints: vec![crate::Address32::new([160; 32])],
+                },
+                quote_mints: crate::ws::types::MintScope::Only {
+                    mints: vec![crate::Address32::new([160; 32])],
+                },
             }),
         )
         .await;
@@ -366,8 +388,11 @@ async fn readiness_rejects_an_empty_live_quote_page_with_more_rows() {
             panic!("expected canonical desired Subscribe");
         };
         assert!(subscribe.channels.is_empty());
-        assert_eq!(subscribe.underlying_mints, Vec::new());
-        assert_eq!(subscribe.quote_mints, Vec::new());
+        assert_eq!(
+            subscribe.underlying_mints,
+            crate::ws::types::MintScope::All {}
+        );
+        assert_eq!(subscribe.quote_mints, crate::ws::types::MintScope::All {});
         send_server(
             &mut socket,
             ServerMessage::Reply(crate::ws::types::ReplyMessage {
@@ -384,6 +409,18 @@ async fn readiness_rejects_an_empty_live_quote_page_with_more_rows() {
         let ClientMessage::GetMyQuotes(my_quotes) = receive_client(&mut socket).await else {
             panic!("expected GetMyQuotes second");
         };
+        let ClientMessage::GetTokens(tokens) = receive_client(&mut socket).await else {
+            panic!("expected GetTokens after the quote reads");
+        };
+        send_server(
+            &mut socket,
+            ServerMessage::Tokens(crate::ws::types::TokensData {
+                next_cursor: None,
+                request_id: tokens.request_id,
+                tokens: Vec::new(),
+            }),
+        )
+        .await;
         assert_eq!(my_quotes.scope, MakerQuoteScope::Live {});
         send_server(
             &mut socket,
@@ -417,6 +454,7 @@ async fn readiness_rejects_an_empty_live_quote_page_with_more_rows() {
         tx: &messages_tx,
         connection_epoch: 1,
         sequence: &mut sequence,
+        tokens: &TokenBook::default(),
     };
 
     let desired = DesiredSubscriptions::from_initial(config.initial_subscribe.as_ref());
@@ -469,10 +507,7 @@ async fn data_readiness(history_has_more: bool) {
                 request_id: summary.request_id,
                 maker_pda: crate::Address32::new([0; 32]),
                 caps: crate::ws::types::MakerCapsSnapshot {
-                    positions: MakerPositionCapInfo {
-                        current: 0,
-                        limit: 0,
-                    },
+                    positions: MakerPositionCapInfo { used: 0, max: 0 },
                     notional: Vec::new(),
                     balances: Vec::new(),
                     quote_liabilities: Vec::new(),
@@ -491,11 +526,11 @@ async fn data_readiness(history_has_more: bool) {
                 panic!("expected live position recovery");
             };
             assert_eq!(
-                read.status,
-                vec![
+                read.status.only(),
+                Some(vec![
                     crate::ws::types::PositionStatus::Open,
                     crate::ws::types::PositionStatus::Funded
-                ]
+                ])
             );
             assert_eq!(read.cursor, crate::ws::types::Cursor::Start {});
             send_server(
@@ -515,7 +550,7 @@ async fn data_readiness(history_has_more: bool) {
                         serde_json::json!({"type": "MyQuotes", "data": {"request_id": read.request_id, "quotes": [], "next_cursor": null}})
                     }
                     ClientMessage::GetMyCaps(read) => {
-                        serde_json::json!({"type": "MyCaps", "data": {"request_id": read.request_id, "positions": {"current": 0, "limit": 10}, "notional": [], "balances": [], "quote_liabilities": [], "next_cursor": null}})
+                        serde_json::json!({"type": "MyCaps", "data": {"request_id": read.request_id, "positions": {"used": 0, "max": 10}, "notional": [], "balances": [], "quote_liabilities": [], "next_cursor": null}})
                     }
                     ClientMessage::GetMarketsForMaker(read) => {
                         serde_json::json!({"type": "MakerMarkets", "data": {"request_id": read.request_id, "markets": [], "next_cursor": null}})
@@ -541,6 +576,7 @@ async fn data_readiness(history_has_more: bool) {
         tx: &messages_tx,
         connection_epoch: 1,
         sequence: &mut sequence,
+        tokens: &TokenBook::default(),
     };
     let desired = DesiredSubscriptions::from_initial(config.initial_subscribe.as_ref());
 
@@ -621,11 +657,23 @@ async fn send_welcome(socket: &mut tokio_tungstenite::WebSocketStream<tokio::net
             min_quote_validity_seconds: 100,
             settlement_buffer_seconds: 90,
             rate_limits: crate::ws::types::WsRateLimits {
-                connection: crate::ws::types::RateLimit::Unlimited,
-                wallet: crate::ws::types::RateLimit::Unlimited,
-                rfqs: crate::ws::types::RateLimit::Unlimited,
-                queries: crate::ws::types::RateLimit::Unlimited,
-                liquidity_provider: crate::ws::types::ProviderRateLimit::NotApplicable,
+                connection: crate::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                wallet: crate::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                rfqs: crate::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                queries: crate::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                liquidity_provider: None,
             },
         }),
     )
@@ -768,8 +816,8 @@ async fn complete_quote_readiness(
             next_cursor: None,
             request_id: actual.request_id,
             channels: Vec::new(),
-            underlying_mints: vec![],
-            quote_mints: vec![],
+            underlying_mints: crate::ws::types::MintScope::All {},
+            quote_mints: crate::ws::types::MintScope::All {},
         }),
     )
     .await;
@@ -792,6 +840,18 @@ async fn complete_quote_readiness(
     let ClientMessage::GetMyQuotes(my_quotes) = receive_client(socket).await else {
         panic!("expected GetMyQuotes during quote readiness");
     };
+    let ClientMessage::GetTokens(tokens) = receive_client(socket).await else {
+        panic!("expected GetTokens after the quote reads");
+    };
+    send_server(
+        socket,
+        ServerMessage::Tokens(crate::ws::types::TokensData {
+            next_cursor: None,
+            request_id: tokens.request_id,
+            tokens: Vec::new(),
+        }),
+    )
+    .await;
     send_server(
         socket,
         ServerMessage::ActiveRfqs(ActiveRfqsData {
@@ -1109,6 +1169,7 @@ async fn invalid_mid_session_challenge_never_enters_writer_lane() {
         tx: &messages,
         connection_epoch: 1,
         sequence: &mut sequence,
+        tokens: &TokenBook::default(),
     };
     let mut tracker = super::AwaitTracker::new(8);
     let result = super::session_message::handle_ws_read(

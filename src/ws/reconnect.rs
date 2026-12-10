@@ -53,11 +53,6 @@ pub fn next_reconnect_delay(current: Duration, max: Duration) -> Duration {
     if doubled > max { max } else { doubled }
 }
 
-/// Apply +/-20% jitter to avoid synchronized reconnect spikes.
-pub fn jittered_reconnect_delay(base: Duration) -> Duration {
-    jittered_reconnect_delay_with_ratio(base, 0.2)
-}
-
 /// Apply symmetric jitter. The ratio is clamped to `0.0..=1.0`.
 pub fn jittered_reconnect_delay_with_ratio(base: Duration, ratio: f64) -> Duration {
     let base_ms = base.as_millis() as u64;

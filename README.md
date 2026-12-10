@@ -8,7 +8,7 @@ transactions before signing, and run capital operations.
 
 ```toml
 [dependencies]
-acta-maker-sdk = { version = "0.14.0", features = ["ws-client"] }
+acta-maker-sdk = { version = "0.15.0", features = ["ws-client"] }
 ```
 
 Rust 1.89 or later. The default feature set is empty.
@@ -63,7 +63,7 @@ and quotes in the recovered epoch:
 use acta_maker_sdk::*;
 use acta_maker_sdk::ws::{maker::MakerQuoteClient, managed::*, types::*};
 use std::{sync::Arc, time::Duration};
-# async fn run(keypair: [u8; 64], owner: String, min_validity: Duration) -> Result<(), Box<dyn std::error::Error>> {
+# async fn run(keypair: [u8; 64], owner: String, window: QuoteWindow) -> Result<(), Box<dyn std::error::Error>> {
 static NONCES: AtomicNonceGenerator = AtomicNonceGenerator::new();
 
 let signer = Arc::new(BytesSigner::from_keypair(&keypair)?);
@@ -81,37 +81,57 @@ let config = ManagedWsConfig::new(
 )
 .low_latency()
 .with_initial_subscribe(SubscribeData {
-    products: ProductSet::ALL,
+    shapes: ShapeSet::ALL,
     request_id: uuid::Uuid::new_v4(),
     channels: vec![WsChannel::Rfqs],
-    underlying_mints: Vec::new(),
-    quote_mints: Vec::new(),
+    underlying_mints: MintScope::All {},
+    quote_mints: MintScope::All {},
 });
 
 let client = MakerQuoteClient::spawn(config)?;
 let mut messages = client.subscribe_messages();
 let epoch = client.wait_until_ready().await?;
 
-while let Ok(msg) = messages.recv().await {
+loop {
+    let msg = match messages.recv().await {
+        Ok(msg) => msg,
+        // Missed frames: reconcile (`GetMyQuotes`) and keep reading.
+        Err(ManagedReceiveError::Gap { .. }) => continue,
+        Err(error) => return Err(error.into()),
+    };
     match msg.message() {
         ServerMessage::RfqBroadcast(rfq) => {
-            let min_valid_until = QuoteExpiry::after(min_validity).ok_or("clock")?;
-            let valid_until =
-                QuoteExpiry::after(min_validity + Duration::from_secs(60)).ok_or("clock")?;
-            let quote = match RfqBinding::from_broadcast(rfq)?
-                .quote()
-                .maker_owner(maker_owner)
-                .price(Price::new(1_000_000_000))
-                .valid_until(valid_until)
-                .min_valid_until(min_valid_until)
-                .nonce(Nonce::new(NONCES.next_u64()?))
-                .sign(signer.as_ref())
+            // The taker's package valued from per-leg marks; positive: the taker pays.
+            let fair = rfq.terms.value(|leg| if leg.kind == LegKind::Call { 1.0 } else { 0.5 });
+            // Round up: the taker never pays less than the model asks.
+            let Some(price) = SignedPrice::from_f64(fair + 0.1, Rounding::Ceil) else { continue };
+            // Mint decimals come from the token list the session read before `Ready`.
+            let binding = match client.bind_rfq(rfq).await {
+                Ok(binding) => binding,
+                Err(error) => {
+                    eprintln!("skip rfq {}: {error}", rfq.rfq_id);
+                    continue;
+                }
+            };
+            // Expiry after binding, with headroom over the venue minimum.
+            let lifetime = window.min_quote_validity + Duration::from_secs(10);
+            let valid_until = QuoteExpiry::after(lifetime).ok_or("clock")?;
+            // `QuoteWindow::from(&venue)`: checked at the clock when signing. Errors name a
+            // price the program would not open, an expiry past the market, a premium that
+            // rounds to zero atoms: skip the RFQ.
+            let quote = match binding
+                .quote(window, price, valid_until, Nonce::new(NONCES.next_u64()?))
+                .sign(maker_owner, signer.as_ref())
             {
                 Ok(quote) => quote,
-                Err(QuoteBuildError::ValidUntilAfterMarketExpiry { .. }) => continue,
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    eprintln!("skip rfq {}: {error}", rfq.rfq_id);
+                    continue;
+                }
             };
-            client.quote_in_epoch(quote, epoch).await?;
+            if let Err(error) = client.quote_in_epoch(quote, epoch).await {
+                eprintln!("quote not sent: {error}");
+            }
         }
         ServerMessage::QuoteUpdate(update) => match &update.state {
             QuoteState::Live { is_best, .. } => println!("{:?} best: {is_best}", update.order_id),
@@ -165,46 +185,61 @@ in-the-money funded position to the owner's ATA; no SDK call is needed.
 | `managed_quote` | `ws-client`, `http` | Recover state and send epoch-bound quotes |
 | `taker_buy_quote` | `ws-client`, `http`, `chain-rpc` | Write taker buys from Maker PDA custody and keep it funded |
 | `quote` | `ws-client`, `http` | Raw `/maker` handshake and one signed quote |
-| `spread_quote` | `ws-client`, `http` | Price and sign call spreads, put spreads and cash puts |
+| `package_quote` | `ws-client`, `http` | Price any package from leg marks, check collateral and fee, sign |
 | `discovery` | `ws-client` | Read quotes, positions, markets and summary on `/maker/data` |
 | `indicative` | `ws-client` | Answer unsigned indicative-price requests |
 | `loopback_latency` | `ws-client` | Measure local managed-client latency |
-| `vault_operator` | `vault`, `http` | Vault session quoting both sides, with checked fill and swap signing |
-| `vault_capital` | `chain-rpc`, `vault` | Capital-cycle crank |
+| `vault_operator` | `vault`, `http`, `chain-rpc` | Vault session quoting both sides, running the capital cycle, with checked swap signing |
+| `vault_capital` | `chain-rpc`, `vault` | The capital cycle alone (`with_capital_cycle`) |
 | `curator_pt` | `chain-rpc`, `vault`, `http` | Plan a PT route and simulate it; never sends |
 
 Maker examples read `ACTA_KEYPAIR_PATH`, `ACTA_MAKER_OWNER` and `ACTA_WS_URL`.
 `taker_buy_quote` also reads `ACTA_OWNER_KEYPAIR_PATH`, `ACTA_CUSTODY_MINT`,
 `ACTA_CUSTODY_TOKEN_PROGRAM`, `ACTA_CUSTODY_TARGET` (atoms) and `ACTA_RPC_URL`.
-`vault_operator` also reads `ACTA_VAULT_PDA`. `vault_capital` reads
-`ACTA_KEYPAIR_PATH`, `ACTA_VAULT_PDA` and `ACTA_RPC_URL` (devnet by default).
+`vault_operator` and `vault_capital` also read `ACTA_VAULT_PDA` and `ACTA_RPC_URL` (devnet by
+default).
 `curator_pt` reads `RPC_URL`, `JUPITER_API_KEY`, `CURATOR_KEYPAIR`, `VAULT` and
 `AMOUNT_ATOMS`, and takes `buy`, `sell` or `redeem` as its argument.
 
-## Writing taker buys
+## Quoting packages
 
-A buy RFQ (`side: buy`) asks you to write the option the taker holds: the taker is
-the holder, you are the writer. Subscribe to `WsChannel::TakerBuyRfqs`; the channel
-is separate from `Rfqs`, so a maker that only sells never receives buys.
+An RFQ carries the package the taker gets: `terms {settlement, legs}`, each leg a call or
+put with a strike and a signed ratio from the taker's side. Selling a package is its legs
+negated: a taker writing a covered call sends `call K −1, physical`. Your quote is one
+`SignedPrice` per unit at `PRICE_SCALE`: positive, the taker pays; negative, the taker is
+paid. The server compares quotes on that number alone; lower is better for the taker.
 
-- **Custody.** The collateral leaves your Maker PDA custody at open, not your
-  wallet: the underlying for a call, the quote mint for a put, a spread or a cash
-  put. The net premium lands in custody in the same transaction. Fund custody with
-  `ChainClient::maker_deposit` (`MakerDeposit`) from your wallet ATA; a wSOL
-  underlying must already be wrapped in that ATA. For native SOL,
-  `chain::build_maker_deposit_native_sol_ixs` wraps and deposits in one go and
-  `chain::build_maker_withdraw_native_sol_ixs` withdraws and unwraps.
-- **Admission.** The server checks custody before it sends you the RFQ. A short
-  custody turns into `RfqSkipped` with `maker_insufficient_balance` and the RFQ never
-  reaches quoting, so top up when you see the skip, after every fill, or on a timer.
-- **Price.** The taker pays your price; quote an ask. The order id signs the side,
-  so a buy quote cannot fill a sell.
-- **Settlement.** The holder deposits strictly before expiry to exercise a physical
-  buy. An unfunded in-the-money buy returns all collateral to you and settles as
-  `not_exercised`; spreads and cash puts settle in cash with no deposit. `PositionInfo`
-  names the roles `writer` (you) and `holder` (the buyer).
-
-See [`examples/taker_buy_quote.rs`](examples/taker_buy_quote.rs).
+- **Shapes.** `Subscribe.shapes` states what you quote: `physical_single` (one physical
+  option), `collar` (a physical put below a call with opposite ratios), and `cash`:
+  `CashShapes::None {}` or `CashShapes::legs(min_legs, max_legs, max_ratio)`, packages of
+  `min_legs..=max_legs` legs, each `|ratio| <= max_ratio`, with
+  `1 <= min_legs <= max_legs <= 4` and `1 <= max_ratio <= 4`. `ShapeSet::ALL` takes
+  everything, `ShapeSet::PHYSICAL` quotes single options only.
+- **Pricing.** `terms.value(|leg| mark)` sums ratio × your mark per leg.
+  `terms.maker_collateral(scale)` is what your side locks (quote or underlying atoms);
+  `terms.fee(price, scale, rates)` is the protocol fee and premium in atoms, as the
+  program charges them.
+- **Signing.** `RfqBinding::quote().price(price)…sign(signer)` maps the package and price
+  onto holder, writer, premium payer and the order layout (`Terms::open`), and refuses a
+  price the program would not open (`QuoteBuildError::Terms`): a single option's sign, a
+  payer that cannot gain more than it pays, a collar writer paying the put strike or more.
+- **Ladders.** `order_options` is `{type: "ladder", strikes}` for a single physical
+  option (requested strike first) or `{type: "exact"}`. `binding.offered_terms()` lists
+  the packages; quote one with `.terms(option)`. Other packages are quoted exactly as
+  requested.
+- **Custody.** Collateral leaves your Maker PDA custody at open: the underlying when you
+  write a call or a collar, quote atoms otherwise. Fund it with
+  `ChainClient::maker_deposit`; `chain::build_maker_deposit_native_sol_ixs` wraps and
+  deposits SOL. A short custody turns into `RfqSkipped` with
+  `maker_insufficient_balance`, and no spendable quote balance for an RFQ where you pay the
+  premium with `maker_balance_empty { mint }`, so top up on the skip or after every fill
+  ([`examples/taker_buy_quote.rs`](examples/taker_buy_quote.rs)).
+- **Settlement.** A bought physical option is exercised by the holder's deposit before
+  expiry; an unfunded one settles as `not_exercised`. Cash packages settle in cash with no
+  deposit; the keeper settles collars. Positions show your legs, the premium you paid
+  (negative: received) and your collateral. Trades (`TradeExecuted`, `MyTrades`) show the
+  RFQ's package as the taker traded it: the taker's legs and a `price` positive when the
+  taker paid, the number you quoted.
 
 ## Rules that matter
 
@@ -216,28 +251,36 @@ See [`examples/taker_buy_quote.rs`](examples/taker_buy_quote.rs).
 - **Unknown is not failure.** A timeout, gap, reconnect or `Unknown` order status
   does not prove an order has no exposure. Reconcile with `GetMyQuotes` or
   `GetOrderStatus` and never reuse its order ID. `Expired` status is final: it never traded.
+  `Failed` names an `OrderFailure` kind and is final. An accumulator
+  quote reports `Distributed` pieces until `closed`.
 - **Vault grant change.** The server sends `vault_session_invalidated` and closes with 4007;
   the managed client reconnects with a fresh vault auth, and a revoked operator ends `Closed`.
-- **Program ID.** `RfqBinding::from_broadcast` checks the market against
+- **Program ID.** `RfqBinding::from_broadcast(rfq, decimals)` checks the market against
   `ACTA_PROGRAM_ID`. For another deployment use `from_broadcast_for_program` with a
   locally configured ID; never take it from the RFQ.
 - **Units.** `Price` and `Strike` use the 1e9 `PRICE_SCALE` per underlying token.
   `Quantity` is underlying atoms. Signed quote expiry is whole Unix seconds;
   `*_unix_ms` fields are milliseconds.
-- **Closed wire.** Every field is present on every frame and absent facts are
-  `null`. Decoding rejects unknown message types, enum values, error codes and
-  missing fields. A rejected frame after `Ready` keeps the session up and reaches
-  you as `ManagedWsEvent::UnreadableFrame` and a receiver gap: reconcile as after
-  any gap. Match error codes, not messages.
-- **Side.** Every RFQ, quote, position and trade carries `terms: OptionTerms` and
-  `side`. Makers subscribe to `WsChannel::TakerBuyRfqs` to receive `buy` RFQs, physical
-  or spread, and quote them from custody. A vault sees both sides on its `vaults`
-  channel: it bids on a sell and holds, and with `SIGN_WRITER_QUOTES` it asks on a
-  buy and writes from its collateral leg. The buyer's wallet signs that open
-  (`VaultOpenIntent::Buy`); the vault signs only the quote. With `BUY_FROM_MAKERS` a
-  vault also requests a buy as taker and pays the premium from its quote leg
-  (`open_position_from_maker` / `open_position_from_vault` and the spread pair,
-  checked as `VaultOpenIntent::Purchase` / `PurchaseFromVault`).
+- **Vaults.** A vault sees RFQs on its `vaults` channel: it bids and holds, and with
+  `SIGN_WRITER_QUOTES` it writes from its collateral leg. The buyer's wallet signs that
+  open (`VaultOpenIntent::Buy`); the vault signs only the quote. With `BUY_FROM_MAKERS` a
+  vault requests packages as taker (`VaultTrade`, `trade_rfq`) and pays from its quote
+  leg. Vault routes open single options, cash packages and collars.
+
+## Wire evolution
+
+The protocol stays `1.0.0` while the server only adds to it.
+
+- **Server to client.** Unknown fields are ignored; required fields stay required
+  and absent facts are `null`.
+- **New frame type.** It arrives as `ServerMessage::Unknown` with its raw `data`.
+  The session and your quotes stay up.
+- **New enum value or error code inside a known frame.** The frame is unreadable:
+  you get `ManagedWsEvent::UnreadableFrame` and a receiver gap, an awaited reply
+  fails with `SendAwaitError::UnreadableResponse`, and the session stays up
+  without `CancelAllQuotes`. Reconcile as after any gap. Such values ship only
+  with a new protocol version.
+- **Client to server.** The server rejects unknown fields. Match error codes, not messages.
 
 ## Where to start in the API
 
@@ -246,16 +289,16 @@ See [`examples/taker_buy_quote.rs`](examples/taker_buy_quote.rs).
 | Quote, replace, cancel | `MakerQuoteClient`, `RfqBinding`, `QuoteBuilder` |
 | Private reads and owner pushes | `MakerDataClient` (`/maker/data`), `all_pages` |
 | Track one quote to a result | `ws::maker::QuoteOutcomeTracker` |
-| Spreads and cash puts | `OptionTerms`, `spreads::SpreadTerms`, `build_spread_order_preimage` |
-| Premium and fee split | `physical_premium`, `SpreadTerms::premium` |
+| Packages and prices | `Terms`, `Leg`, `SignedPrice`, `ShapeSet` |
+| Value, collateral, fee | `Terms::value`, `Terms::maker_collateral`, `Terms::fee` |
 | Recover positions from chain | `ChainClient::maker_open_positions`, `maker_snapshot` |
 | Fund and confirm | `PositionSnapshot::fund_instructions`, `confirm_signatures` |
 | Settle a position yourself | `chain::settle_position_sequence`, `ChainClient::settle_position_sequence` |
-| Vault owner actions | `chain::vault::VaultManager`, `ChainClient::vault_manager` |
+| Vault owner actions | `chain::vault::VaultManager` (`set_delegate`: the delegate and its rights), `ChainClient::vault_manager` |
 | Vault operator session | `VaultOperatorClient`, `verify_and_sign_sponsored_tx`, `verify_and_sign_swap` |
 | Buy from a vault (wallet side) | `VaultManager::open_position_for_wallet_holder`, `verify_vault_open` with `VaultOpenIntent::Buy` |
 | Decode position events | `chain::events::decode_position_event` (event version 2) |
-| Vault capital cycle | `ChainClient::unfunded_positions`, `pending_capital_requests` |
+| Vault capital cycle | `VaultOperatorConfig::with_capital_cycle(CapitalCycle::new(chain, windows))`; parts: `chain::vault::next_action`, `ChainClient::pending_capital_requests` |
 | PT routing | `chain::vault::curator` |
 | Venue limits, tokens, markets, vaults | `HttpClient` |
 

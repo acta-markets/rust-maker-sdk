@@ -1,5 +1,4 @@
 use super::*;
-use crate::PositionType;
 
 fn account(owner: Pubkey, data: Vec<u8>) -> Account {
     Account {
@@ -32,17 +31,20 @@ fn position_layout_decodes_canonical_offsets() {
 
     let position_data = data.clone();
     let position = PositionInfo::from_account(&account(program_id, data), &program_id).unwrap();
-    assert_eq!(position.terms.position_type(), PositionType::CashSecuredPut);
+    assert_eq!(
+        position.terms.position_type(),
+        crate::terms::PositionType::CashSecuredPut
+    );
     assert_eq!(position.status, PositionStatus::Open);
     assert_eq!(position.writer, taker);
     assert_eq!(position.holder, maker);
     assert_eq!(position.market_pda, market);
-    assert_eq!(position.terms.strike(), Strike::new(7));
-    assert_eq!(position.side, TakerSide::Sell);
+    assert_eq!(position.terms.strike(), 7);
+    assert!(!position.taker_is_holder);
     let mut buy = account(program_id, position_data.clone());
     buy.data[5] = POSITION_FLAG_TAKER_BUY;
     let buy = PositionInfo::from_account(&buy, &program_id).unwrap();
-    assert_eq!(buy.side, TakerSide::Buy);
+    assert!(buy.taker_is_holder);
     assert_eq!(buy.flags, POSITION_FLAG_TAKER_BUY);
     assert_eq!(position.quantity, Quantity::new(9));
     assert_eq!(position.order_id, OrderId::new([11; 32]));
@@ -109,8 +111,8 @@ fn market_layout_keeps_token_programs_distinct_from_oracles() {
     let quote_program = Pubkey::new_unique();
     let mut data = vec![0; MARKET_LEN];
     data[ACCOUNT_OFFSET_DISCRIMINATOR] = MARKET_DISCRIMINATOR;
-    data[ACCOUNT_OFFSET_VERSION] = 1;
-    data[MARKET_OFFSET_FLAGS] = MARKET_FLAG_PUT;
+    data[ACCOUNT_OFFSET_VERSION] = 2;
+    data[MARKET_OFFSET_FLAGS + 1] = 0b0110;
     data[MARKET_OFFSET_EXPIRY..MARKET_OFFSET_EXPIRY + 8]
         .copy_from_slice(&1_700_000_000u64.to_le_bytes());
     data[MARKET_OFFSET_UNDERLYING_DECIMALS] = 9;
@@ -121,7 +123,7 @@ fn market_layout_keeps_token_programs_distinct_from_oracles() {
         .copy_from_slice(quote_program.as_ref());
 
     let market = MarketInfo::from_account(&account(program_id, data.clone()), &program_id).unwrap();
-    assert!(market.is_put && !market.is_finalized);
+    assert!(market.position_types == 0b0110 && !market.is_finalized);
     assert_eq!(market.expiry_ts, 1_700_000_000);
     assert_eq!(market.underlying_decimals, Decimals::new(9));
     assert_eq!(market.quote_decimals, Decimals::new(6));
@@ -130,14 +132,44 @@ fn market_layout_keeps_token_programs_distinct_from_oracles() {
 
     let mut unknown_flag = data.clone();
     unknown_flag[MARKET_OFFSET_FLAGS] = 4;
+    let mut no_types = data.clone();
+    no_types[MARKET_OFFSET_FLAGS + 1] = 0;
+    let mut unknown_type = data.clone();
+    unknown_type[MARKET_OFFSET_FLAGS + 1] = 1 << 4;
     let mut next_version = data;
-    next_version[ACCOUNT_OFFSET_VERSION] = 2;
-    for data in [unknown_flag, next_version] {
+    next_version[ACCOUNT_OFFSET_VERSION] = 3;
+    for data in [unknown_flag, no_types, unknown_type, next_version] {
         assert!(matches!(
             MarketInfo::from_account(&account(program_id, data), &program_id),
             Err(ChainError::InvalidAccountData)
         ));
     }
+}
+
+#[test]
+fn a_version_1_market_decodes_at_its_kind_seeded_address() {
+    let program_id = Pubkey::new_unique();
+    let mut data = vec![0; MARKET_LEN];
+    data[ACCOUNT_OFFSET_DISCRIMINATOR] = MARKET_DISCRIMINATOR;
+    data[ACCOUNT_OFFSET_VERSION] = 1;
+    data[MARKET_OFFSET_FLAGS] = 0b11;
+    data[MARKET_OFFSET_EXPIRY..MARKET_OFFSET_EXPIRY + 8].copy_from_slice(&7u64.to_le_bytes());
+
+    let market = MarketInfo::from_account(&account(program_id, data.clone()), &program_id).unwrap();
+    assert_eq!(market.seeds, MarketSeeds::LegacyKind { is_put: true });
+    assert!(market.is_finalized && market.position_types == 0);
+    let (legacy, _) = Pubkey::find_program_address(
+        &[b"market", &[0; 32], &[0; 32], &7u64.to_le_bytes(), &[1]],
+        &program_id,
+    );
+    assert_eq!(market.address(&program_id), legacy);
+
+    let mut opens = data;
+    opens[MARKET_OFFSET_FLAGS + 1] = 1;
+    assert!(matches!(
+        MarketInfo::from_account(&account(program_id, opens), &program_id),
+        Err(ChainError::InvalidAccountData)
+    ));
 }
 
 #[test]

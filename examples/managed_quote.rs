@@ -8,8 +8,7 @@ use acta_maker_sdk::ws::maker::MakerQuoteClient;
 use acta_maker_sdk::ws::managed::*;
 use acta_maker_sdk::ws::types::*;
 use acta_maker_sdk::{
-    AtomicNonceGenerator, Nonce, Price, QuoteBuildError, QuoteExpiry, RfqBinding,
-    WS_PROTOCOL_VERSION,
+    AtomicNonceGenerator, Nonce, QuoteBuildError, QuoteExpiry, SignedPrice, WS_PROTOCOL_VERSION,
 };
 use std::sync::Arc;
 use uuid::Uuid;
@@ -32,7 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         url,
         HelloData {
             protocol_version: WS_PROTOCOL_VERSION.to_string(),
-            on_disconnect: acta_maker_sdk::ws::types::OnDisconnect::KeepQuotes,
+            on_disconnect: acta_maker_sdk::ws::types::OnDisconnect::CancelQuotes,
             client_name: "maker-bot".to_string(),
             client_version: env!("CARGO_PKG_VERSION").to_string(),
         },
@@ -41,11 +40,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .low_latency()
     .with_initial_subscribe(SubscribeData {
-        products: acta_maker_sdk::ProductSet::ALL,
+        shapes: acta_maker_sdk::ShapeSet::ALL,
         request_id: Uuid::new_v4(),
         channels: vec![WsChannel::Rfqs],
-        underlying_mints: vec![],
-        quote_mints: vec![],
+        underlying_mints: MintScope::All {},
+        quote_mints: MintScope::All {},
     });
 
     let client = MakerQuoteClient::spawn(config)?;
@@ -81,95 +80,116 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut recovery_epoch = epoch;
     let mut recovered = (false, false);
 
-    loop {
-        let msg = match rx.recv().await {
-            Ok(msg) => msg,
-            Err(ManagedReceiveError::Gap { skipped }) => {
-                tracing::error!(
-                    skipped,
-                    "message stream lagged; refresh state before quoting"
-                );
-                return Err("managed message stream lagged".into());
+    let quoting = async {
+        loop {
+            let msg = match rx.recv().await {
+                Ok(msg) => msg,
+                Err(ManagedReceiveError::Gap { skipped }) => {
+                    tracing::error!(
+                        skipped,
+                        "message stream lagged; refresh state before quoting"
+                    );
+                    return Err("managed message stream lagged".into());
+                }
+                Err(ManagedReceiveError::Closed) => break,
+                Err(error) => return Err(format!("managed message stream failed: {error}").into()),
+            };
+            if msg.connection_epoch != recovery_epoch {
+                recovery_epoch = msg.connection_epoch;
+                recovered = (false, false);
             }
-            Err(ManagedReceiveError::Closed) => break,
-            Err(error) => return Err(format!("managed message stream failed: {error}").into()),
-        };
-        if msg.connection_epoch != recovery_epoch {
-            recovery_epoch = msg.connection_epoch;
-            recovered = (false, false);
-        }
-        match msg.message() {
-            ServerMessage::ActiveRfqs(snapshot) => {
-                tracing::info!(rfqs = snapshot.rfqs.len(), "RFQ recovery received");
-                recovered.0 = true;
-            }
-            ServerMessage::MyQuotes(snapshot) => {
-                tracing::info!(quotes = snapshot.quotes.len(), "quote recovery received");
-                recovered.1 = true;
-            }
-            ServerMessage::RfqBroadcast(rfq) if recovered == (true, true) => {
-                let valid_until =
-                    QuoteExpiry::after(lifetime).ok_or("system clock is before the Unix epoch")?;
-                let quote = match RfqBinding::from_broadcast_for_program(
-                    rfq,
-                    acta_maker_sdk::ACTA_PROGRAM_ID,
-                )?
-                .quote()
-                .maker_owner(maker_owner)
-                .price(Price::new(1_000_000_000))
-                .valid_until(valid_until)
-                .venue(&venue)
-                .nonce(Nonce::new(NONCE_GEN.next_u64()?))
-                .sign(signer_for_quotes.as_ref())
-                {
-                    Ok(quote) => quote,
-                    Err(QuoteBuildError::ValidUntilAfterMarketExpiry { .. }) => continue,
-                    Err(error) => return Err(error.into()),
-                };
+            match msg.message() {
+                ServerMessage::ActiveRfqs(snapshot) => {
+                    tracing::info!(rfqs = snapshot.rfqs.len(), "RFQ recovery received");
+                    recovered.0 = true;
+                }
+                ServerMessage::MyQuotes(snapshot) => {
+                    tracing::info!(quotes = snapshot.quotes.len(), "quote recovery received");
+                    recovered.1 = true;
+                }
+                ServerMessage::RfqBroadcast(rfq) if recovered == (true, true) => {
+                    let valid_until = QuoteExpiry::after(lifetime)
+                        .ok_or("system clock is before the Unix epoch")?;
+                    let binding = match client.bind_rfq(rfq).await {
+                        Ok(binding) => binding,
+                        Err(error) => {
+                            tracing::warn!(%error, "RFQ skipped");
+                            continue;
+                        }
+                    };
+                    let quote = match binding
+                        .quote(
+                            &venue,
+                            SignedPrice(1_000_000_000),
+                            valid_until,
+                            Nonce::new(NONCE_GEN.next_u64()?),
+                        )
+                        .sign(maker_owner, signer_for_quotes.as_ref())
+                    {
+                        Ok(quote) => quote,
+                        Err(
+                            QuoteBuildError::ValidUntilAfterMarketExpiry { .. }
+                            | QuoteBuildError::Terms(_)
+                            | QuoteBuildError::PremiumRoundsToZero { .. },
+                        ) => continue,
+                        Err(error) => return Err(error.into()),
+                    };
 
-                tracing::info!(rfq = %quote.rfq_id, strike = %quote.terms.strike(), "submitting quote");
-                match client.quote_in_epoch(quote, recovery_epoch).await {
-                    Ok(()) | Err(ManagedWsError::NotReady) => {}
-                    Err(error) => return Err(error.into()),
+                    tracing::info!(rfq = %quote.rfq_id, terms = ?quote.terms, "submitting quote");
+                    match client.quote_in_epoch(quote, recovery_epoch).await {
+                        Ok(()) | Err(ManagedWsError::NotReady) => {}
+                        Err(error) => return Err(error.into()),
+                    }
                 }
-            }
-            ServerMessage::QuoteUpdate(update) => match &update.state {
-                QuoteState::Live {
-                    is_best,
-                    best_price,
-                    ..
-                } => tracing::info!(
-                    rfq = %update.rfq_id,
-                    order = ?update.order_id,
-                    best = is_best,
-                    best_price = ?best_price.price().map(|p| p.value()),
-                    "live"
-                ),
-                QuoteState::Filled(fill) => tracing::info!(
-                    rfq = %update.rfq_id,
-                    position = %fill.position_pda,
-                    tx = %fill.transaction_signature,
-                    "filled"
-                ),
-                QuoteState::Rejected { reason, .. } => {
-                    tracing::warn!(rfq = %update.rfq_id, ?reason, "rejected");
+                ServerMessage::QuoteUpdate(update) => match &update.state {
+                    QuoteState::Live {
+                        is_best,
+                        best_price,
+                        ..
+                    } => tracing::info!(
+                        rfq = %update.rfq_id,
+                        order = ?update.order_id,
+                        best = is_best,
+                        best_price = ?best_price.map(|p| p.0),
+                        "live"
+                    ),
+                    QuoteState::Filled(fill) => tracing::info!(
+                        rfq = %update.rfq_id,
+                        position = %fill.position_pda,
+                        tx = %fill.transaction_signature,
+                        "filled"
+                    ),
+                    QuoteState::Rejected { reason, .. } => {
+                        tracing::warn!(rfq = %update.rfq_id, ?reason, "rejected");
+                    }
+                    state => tracing::info!(rfq = %update.rfq_id, ?state, "quote update"),
+                },
+                ServerMessage::RfqUpdate(update) => {
+                    tracing::info!(rfq = %update.rfq_id, state = ?update.state, "rfq update");
                 }
-                state => tracing::info!(rfq = %update.rfq_id, ?state, "quote update"),
-            },
-            ServerMessage::RfqUpdate(update) => {
-                tracing::info!(rfq = %update.rfq_id, state = ?update.state, "rfq update");
-            }
-            ServerMessage::Reply(reply) => {
-                if let Some(error) = reply.error() {
-                    tracing::error!(request_id = %reply.request_id, ?error, "request error");
+                ServerMessage::Reply(reply) => {
+                    if let Some(error) = reply.error() {
+                        tracing::error!(request_id = %reply.request_id, ?error, "request error");
+                    }
                 }
+                ServerMessage::Error(err) => {
+                    tracing::error!(?err, "session error");
+                }
+                _ => {}
             }
-            ServerMessage::Error(err) => {
-                tracing::error!(?err, "session error");
-            }
-            _ => {}
         }
+        Ok::<(), Box<dyn std::error::Error>>(())
+    };
+    let result = tokio::select! {
+        result = quoting => result,
+        _ = tokio::signal::ctrl_c() => Ok(()),
+    };
+    if let Err(error) = client
+        .cancel_all_quotes(CancelAllQuotesMessage::default())
+        .await
+    {
+        tracing::warn!(%error, "cancel all quotes failed");
     }
-
-    Ok(())
+    client.close().await?;
+    result
 }

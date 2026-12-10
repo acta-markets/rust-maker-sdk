@@ -56,7 +56,6 @@ impl ManagedMessageReceiver {
     pub async fn recv(&mut self) -> Result<ManagedInbound, ManagedReceiveError> {
         match self.inner.recv().await {
             Ok(InboundItem::Message(message)) => Ok(message),
-            // Rebuild state as after any gap; a reconnect would only meet the same frame.
             Ok(InboundItem::Unreadable) => Err(ManagedReceiveError::Gap { skipped: 1 }),
             Err(broadcast::error::RecvError::Closed) => Err(ManagedReceiveError::Closed),
             Err(broadcast::error::RecvError::Lagged(skipped)) => {

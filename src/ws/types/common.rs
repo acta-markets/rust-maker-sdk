@@ -6,10 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
 use strum::IntoStaticStr;
 
-use crate::types::TakerSide;
-use crate::types::ids::{
-    ChainId, Decimals, MarketId, OptionTerms, Price, Quantity, Strike, TradeCount, Volume,
-};
+use crate::terms::{ShapeSet, SignedPrice, Terms};
+use crate::types::ids::{Decimals, MarketId, Price, Quantity, Strike, TradeCount, Volume};
 
 /// Code and reason the server puts on the WebSocket close frame it initiates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
@@ -71,7 +69,6 @@ pub enum WsChannel {
     ChainEvents,
     Markets,
     Vaults,
-    TakerBuyRfqs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, IntoStaticStr)]
@@ -104,10 +101,6 @@ pub enum PositionStatus {
     Settled,
 }
 
-/// A selectable RFQ term set. Physical RFQs may advertise a ladder; a spread
-/// contains exactly its requested term set.
-pub type RfqOrderOption = OptionTerms;
-
 /// Position size constraints expressed in **underlying** token units.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PositionSizeRule {
@@ -119,21 +112,17 @@ pub struct PositionSizeRule {
 #[serde_as]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MarketDescriptor {
-    pub chain_id: ChainId,
     pub program_id: Address32,
     pub market_pda: Address32,
     pub underlying_mint: Address32,
     pub quote_mint: Address32,
     #[serde_as(as = "UnixSeconds")]
     pub expiry_ts: SystemTime,
-    pub is_put: bool,
-    pub collateral_mint: Address32,
-    pub settlement_mint: Address32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MarketDescriptorInfo {
-    pub products: crate::types::ProductSet,
+    pub shapes: ShapeSet,
     pub market_descriptor: MarketDescriptor,
     pub underlying_oracle_pda: Address32,
     pub quote_oracle_pda: Address32,
@@ -155,22 +144,19 @@ pub struct TokenInfo {
     /// Whether the feed trades now; times are absolute, so a cached copy stays readable.
     pub session: crate::ws::types::server::MarketSession,
     pub protocol_fees: TokenProtocolFees,
-    pub display: TokenDisplay,
+    /// `null` until Acta describes the token: show the symbol.
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub display: Option<TokenDisplay>,
 }
 
 /// How the token is shown, set by Acta.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum TokenDisplay {
-    /// Not described yet: show the symbol.
-    Unset {},
-    Described {
-        name: String,
-        logo_url: String,
-        asset_class: AssetClass,
-        /// Lower is listed first.
-        rank: u32,
-    },
+pub struct TokenDisplay {
+    pub name: String,
+    pub logo_url: String,
+    pub asset_class: AssetClass,
+    /// Lower is listed first.
+    pub rank: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,10 +168,10 @@ pub enum AssetClass {
     Commodity,
 }
 
-/// Protocol fees a market quoted in this token pays, from the token's on-chain config.
-/// The program charges the smaller of the premium fee and the volume fee on the strike or spread width.
+/// Protocol fee rates of markets quoted in this token, from the token's on-chain config;
+/// [`crate::terms::Terms::fee`] applies them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum TokenProtocolFees {
     /// The token is an underlying; markets are not quoted in it.
     NotQuoteToken {},
@@ -199,7 +185,7 @@ pub enum TokenProtocolFees {
 
 /// The token's price feed schedule; `session` is its state now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum TradingSchedule {
     /// No price feed schedule is known for the token yet.
     Unknown {},
@@ -213,7 +199,7 @@ pub enum TradingSchedule {
 
 /// Only underlyings have option sizing and a strike grid.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum TokenRole {
     Quote {},
     Underlying {
@@ -223,85 +209,82 @@ pub enum TokenRole {
     },
 }
 
-/// USD totals, or `unavailable` while USD pricing is down.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum UsdStats {
-    #[default]
-    Unavailable,
-    Available {
-        notional_24h: String,
-        premium_24h: String,
-        priced_trades_24h: u32,
-    },
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsdTradeStats {
+    pub notional_24h: String,
+    pub premium_24h: String,
+    pub priced_trades_24h: u32,
 }
 
-/// A price that exists only once someone quoted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum QuotedPrice {
-    None,
-    Quoted { price: Price },
-}
-
-impl QuotedPrice {
-    #[must_use]
-    pub const fn price(self) -> Option<Price> {
-        match self {
-            Self::Quoted { price } => Some(price),
-            Self::None => None,
-        }
-    }
-}
-
+/// 24-hour venue totals. `usd` and the `total_*` fields count single physical options (covered
+/// calls and cash-secured puts) only.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GlobalStats {
-    pub usd: UsdStats,
+    /// `null` while USD pricing is down.
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub usd: Option<UsdTradeStats>,
     pub total_volume_24h: Volume,
     pub total_trades_24h: TradeCount,
-    /// Cash-settled spread fills, excluded from physical aggregate volume and trade totals.
-    pub spread_trades_24h: TradeCount,
+    /// Fills of cash structures and collars, which the totals leave out.
+    pub structure_trades_24h: TradeCount,
     pub total_price_24h: Volume,
     pub active_markets: u32,
     pub active_makers: u32,
     pub active_rfqs: u32,
 }
 
-/// Atoms of the collateral and settlement mints one side of a physical position received.
+/// Atoms of each mint the viewer received at settlement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReceivedAtoms {
-    pub collateral_atoms: crate::types::Balance,
-    pub settlement_atoms: crate::types::Balance,
+pub struct Received {
+    pub underlying: crate::types::Balance,
+    pub quote: crate::types::Balance,
 }
 
-/// Settlement facts: cash amounts are quote atoms; open positions have no settlement facts.
+/// Settlement facts from the viewer's side; open positions have none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum PositionSettlement {
-    /// What each side received. The collateral mint is the underlying for a covered call and
-    /// the quote for a cash-secured put; the settlement mint is the other one.
     Physical {
         settlement_price: Price,
         is_otm: bool,
-        holder: ReceivedAtoms,
-        writer: ReceivedAtoms,
+        received: Received,
     },
     /// An unfunded ITM buy: all collateral returned to the writer.
-    NotExercised { settlement_price: Price },
+    NotExercised {
+        settlement_price: Price,
+        received: Received,
+    },
     Cash {
         settlement_price: Price,
-        holder_payoff: crate::types::Balance,
-        writer_return: crate::types::Balance,
+        received: Received,
+    },
+    Collar {
+        settlement_price: Price,
+        zone: CollarZone,
+        received: Received,
     },
 }
 
+/// Where a collar's fixing fell: below the put strike, between the strikes, above the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case")]
+pub enum CollarZone {
+    Put,
+    Between,
+    Call,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum PositionState {
     Open {},
     Funded {},
-    Liquidated {},
+    /// An unfunded in-the-money physical option after the fixing: the writer is paid as if
+    /// exercised, the holder receives nothing.
+    Liquidated {
+        settlement_price: Price,
+        received: Received,
+    },
     Settled {
         settlement: PositionSettlement,
     },
@@ -314,10 +297,16 @@ pub enum PositionState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum PendingTerminalOutcome {
     Liquidated {},
-    Settled { is_otm: bool },
+    Physical {
+        is_otm: bool,
+    },
+    /// An unfunded in-the-money buy: all collateral goes back to the writer.
+    NotExercised {},
+    Cash {},
+    Collar {},
 }
 
 #[serde_as]
@@ -332,32 +321,42 @@ pub struct PositionInfo {
     pub quote_mint: Address32,
     pub quote_symbol: String,
     pub quote_decimals: u8,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
-    #[serde(flatten)]
+    pub side: PositionSide,
     pub state: PositionState,
     pub quantity: Quantity,
-    pub price: Price,
-    /// Net premium in quote atoms, after the protocol fee.
-    pub total_premium: crate::types::ids::Balance,
     #[serde_as(as = "UnixSeconds")]
     pub created_at: SystemTime,
     #[serde_as(as = "UnixSeconds")]
     pub expiry_ts: SystemTime,
-    pub underlying_price: UnderlyingPrice,
+    /// `null` while no trusted oracle price is available.
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub underlying_price: Option<UnderlyingPrice>,
+}
+
+/// A position from the viewer's side: its legs, the premium per unit and the quote atoms it
+/// paid at open (protocol fee included) or, negative, received, and the atoms it locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PositionSide {
+    pub terms: Terms,
+    pub premium: SignedPrice,
+    pub premium_atoms: crate::SignedAtoms,
+    pub collateral: Collateral,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Collateral {
+    Underlying { atoms: crate::types::Balance },
+    Quote { atoms: crate::types::Balance },
 }
 
 /// Trusted oracle price of the underlying in the quote token (1e9), as the server prices RFQs.
 #[serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum UnderlyingPrice {
-    Unavailable {},
-    Available {
-        price: Price,
-        #[serde_as(as = "UnixSeconds")]
-        published_at: SystemTime,
-    },
+pub struct UnderlyingPrice {
+    pub price: Price,
+    #[serde_as(as = "UnixSeconds")]
+    pub published_at: SystemTime,
 }
 
 #[serde_as]
@@ -365,10 +364,11 @@ pub enum UnderlyingPrice {
 pub struct TradeInfo {
     pub id: uuid::Uuid,
     pub market_pda: MarketId,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
+    /// The RFQ's package: the taker's legs, for every viewer.
+    pub terms: Terms,
     pub quantity: Quantity,
-    pub price: Price,
+    /// The signed price per package unit at `PRICE_SCALE`: positive, the taker paid.
+    pub price: SignedPrice,
     pub taker_owner: Address32,
     pub maker_pda: Address32,
     pub transaction_signature: String,
@@ -383,19 +383,16 @@ mod usd_stats_tests {
     #[test]
     fn usd_stats_are_required_nullable_and_stay_exact() {
         let unavailable = serde_json::to_value(GlobalStats::default()).unwrap();
-        assert_eq!(
-            unavailable["usd"],
-            serde_json::json!({"type": "unavailable"})
-        );
+        assert_eq!(unavailable["usd"], serde_json::Value::Null);
         let mut omitted = unavailable;
         let _ = omitted.as_object_mut().unwrap().remove("usd");
         assert!(serde_json::from_value::<GlobalStats>(omitted).is_err());
         let stats = GlobalStats {
-            usd: UsdStats::Available {
+            usd: Some(UsdTradeStats {
                 notional_24h: "9007199254740993.000000001".into(),
                 premium_24h: "0.000000009".into(),
                 priced_trades_24h: 2,
-            },
+            }),
             ..GlobalStats::default()
         };
         let decoded: GlobalStats =
@@ -445,7 +442,7 @@ pub enum OnDisconnect {
 
 /// A single-value filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum QueryFilter<T> {
     All {},
     Only { value: T },
@@ -460,23 +457,20 @@ impl<T> QueryFilter<T> {
     }
 }
 
-/// An optional time bound on a range query.
-#[serde_as]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum TimeBound {
-    Unbounded {},
-    Bounded {
-        #[serde_as(as = "UnixSeconds")]
-        value: SystemTime,
-    },
+/// The mints a subscription follows: `all`, or `only` these; `only` with no mints follows none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MintScope {
+    All {},
+    Only { mints: Vec<Address32> },
 }
 
-impl TimeBound {
-    pub fn bound(self) -> Option<SystemTime> {
-        match self {
-            Self::Unbounded {} => None,
-            Self::Bounded { value } => Some(value),
+impl MintScope {
+    /// Appends the next page of the same scope.
+    pub fn extend(&mut self, page: Self) {
+        match (self, page) {
+            (Self::Only { mints }, Self::Only { mints: more }) => mints.extend(more),
+            (scope, page) => *scope = page,
         }
     }
 }
@@ -484,7 +478,7 @@ impl TimeBound {
 /// Keyset page position: `at` is the ordering timestamp of the last row seen.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum PageCursor<I> {
     Start {},
     After {
@@ -495,7 +489,7 @@ pub enum PageCursor<I> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum KeyCursor<I> {
     Start {},
     After { id: I },
@@ -513,7 +507,7 @@ where
 
 /// Opaque continuation shared by every paged WS and HTTP list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum Cursor {
     Start {},
     After { id: String },

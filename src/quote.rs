@@ -2,42 +2,43 @@
 //! [`QuoteBuilder`] derives the signed preimage and [`QuoteMessage`] from the
 //! same terms, price, expiry and nonce.
 
+use crate::Address32;
 use crate::orders::{OrderPreimageArgs, SignerLike, compute_order_id, sign_order_id_with_signer};
 use crate::signing::{AsyncSignerLike, SigningError};
-use crate::types::ids::{Nonce, OrderId, Price, Quantity};
-use crate::types::{OptionTerms, PositionType, QuoteExpiry, TakerSide};
-use crate::wire::{WireError, encode_base58};
-use crate::ws::types::{QuoteMessage, ReplaceQuoteMessage, RfqBroadcastMessage};
+use crate::terms::{Leg, SignedPrice, Terms, TermsError};
+use crate::terms::{Scale, premium_atoms};
+use crate::types::QuoteExpiry;
+use crate::types::ids::{Nonce, OrderId, Quantity};
+use crate::wire::encode_base58;
+use crate::ws::types::{
+    OrderOptions, QuoteMessage, ReplaceQuoteMessage, RfqBroadcastMessage, RfqDeal,
+};
 use std::time::Duration;
 use uuid::Uuid;
+
+/// Underlying and quote mint decimals of one market.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenDecimals {
+    pub underlying: crate::types::Decimals,
+    pub quote: crate::types::Decimals,
+}
 
 /// A quote could not be assembled from the RFQ and the supplied values.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum QuoteBuildError {
+    /// The program would not open the package at this price.
     #[error(transparent)]
-    Order(#[from] crate::orders::OrderError),
-    #[error(transparent)]
-    Spread(#[from] crate::spreads::SpreadError),
-    #[error("rfq field `{field}` is not a valid base58 32-byte key: {source}")]
-    Identity {
-        field: &'static str,
-        #[source]
-        source: WireError,
-    },
-
+    Terms(#[from] TermsError),
     #[error("rfq market does not match trusted signing terms: {0}")]
     MarketBinding(&'static str),
 
     /// Terms absent from `RfqBroadcast.terms` and `order_options`.
     #[error("terms {requested:?} are not offered by this rfq; offered: {offered:?}")]
     TermsNotOffered {
-        requested: OptionTerms,
-        offered: Vec<OptionTerms>,
+        requested: Terms,
+        offered: Vec<Terms>,
     },
-
-    #[error("quote is missing `{0}`")]
-    Missing(&'static str),
 
     #[error("valid_until {valid_until} is after market expiry {market_expiry}")]
     ValidUntilAfterMarketExpiry {
@@ -51,16 +52,55 @@ pub enum QuoteBuildError {
         min_valid_until: QuoteExpiry,
     },
 
-    /// `valid_until − settlement_buffer_seconds` is not after now, so the
-    /// quote could never be accepted.
+    /// `valid_until − settlement_buffer_seconds` is not after now, or after an accumulator's
+    /// `window_end`, so the quote could never be accepted.
     #[error("valid_until {valid_until} is within the settlement buffer ending at {buffer_end}")]
     ValidUntilWithinSettlementBuffer {
         valid_until: QuoteExpiry,
         buffer_end: QuoteExpiry,
     },
 
+    /// The premium on the RFQ's whole quantity rounds to zero quote atoms; the server refuses
+    /// such a quote, so price it higher or pass.
+    #[error("premium {price:?} on quantity {quantity:?} is zero quote atoms")]
+    PremiumRoundsToZero {
+        price: SignedPrice,
+        quantity: Quantity,
+    },
+
     #[error("signing failed: {0}")]
     Signing(#[from] SigningError),
+
+    #[error("system clock is before the Unix epoch")]
+    ClockBeforeEpoch,
+}
+
+/// The venue's quote window from `GET /api/v1/venue` or the session's `Welcome`, applied at the
+/// clock when the quote is signed: `valid_until` at least `now + min_quote_validity`, and
+/// `valid_until − settlement_buffer` after now (an accumulator's `window_end`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuoteWindow {
+    pub min_quote_validity: Duration,
+    pub settlement_buffer: Duration,
+}
+
+#[cfg(feature = "http")]
+impl From<&crate::http::Venue> for QuoteWindow {
+    fn from(venue: &crate::http::Venue) -> Self {
+        Self {
+            min_quote_validity: Duration::from_secs(u64::from(venue.min_quote_validity_seconds)),
+            settlement_buffer: Duration::from_secs(u64::from(venue.settlement_buffer_seconds)),
+        }
+    }
+}
+
+impl From<&crate::ws::types::WelcomeData> for QuoteWindow {
+    fn from(welcome: &crate::ws::types::WelcomeData) -> Self {
+        Self {
+            min_quote_validity: Duration::from_secs(u64::from(welcome.min_quote_validity_seconds)),
+            settlement_buffer: Duration::from_secs(u64::from(welcome.settlement_buffer_seconds)),
+        }
+    }
 }
 
 /// An RFQ with its identities decoded and its offered terms resolved.
@@ -69,25 +109,31 @@ pub enum QuoteBuildError {
 #[derive(Debug, Clone)]
 pub struct RfqBinding {
     rfq_id: Uuid,
-    chain_id: u64,
     program_id: [u8; 32],
     market: [u8; 32],
     market_expiry: QuoteExpiry,
+    /// An accumulator's `window_end`: the server takes the quote then, not now.
+    window_end: Option<QuoteExpiry>,
     taker: [u8; 32],
-    terms: OptionTerms,
+    terms: Terms,
     quantity: Quantity,
-    offered_terms: Vec<OptionTerms>,
-    side: TakerSide,
+    offered_terms: Vec<Terms>,
+    decimals: TokenDecimals,
 }
 
 impl RfqBinding {
-    /// Decode and validate an inbound [`RfqBroadcastMessage`].
+    /// Decode and validate an inbound [`RfqBroadcastMessage`] at the market's mint decimals,
+    /// which every quote's premium is checked at; a client's `bind_rfq` takes them from the
+    /// venue token list.
     ///
     /// # Errors
     /// Rejects malformed identities and inconsistent market descriptors. The
     /// program is pinned to [`crate::ACTA_PROGRAM_ID`], not the WS endpoint.
-    pub fn from_broadcast(rfq: &RfqBroadcastMessage) -> Result<Self, QuoteBuildError> {
-        Self::from_broadcast_for_program(rfq, crate::ACTA_PROGRAM_ID)
+    pub fn from_broadcast(
+        rfq: &RfqBroadcastMessage,
+        decimals: TokenDecimals,
+    ) -> Result<Self, QuoteBuildError> {
+        Self::from_broadcast_for_program(rfq, crate::ACTA_PROGRAM_ID, decimals)
     }
 
     /// Use a caller-configured deployment ID, never an ID copied from the RFQ.
@@ -97,56 +143,39 @@ impl RfqBinding {
     pub fn from_broadcast_for_program(
         rfq: &RfqBroadcastMessage,
         expected_program: [u8; 32],
+        decimals: TokenDecimals,
     ) -> Result<Self, QuoteBuildError> {
-        let side = rfq.side;
         let terms = rfq.terms;
-        if terms.is_spread() {
-            let upper = terms
-                .upper_strike()
-                .ok_or(QuoteBuildError::MarketBinding("spread terms"))?;
-            if terms.position_type() != PositionType::CashPut && terms.strike().value() == 0 {
-                return Err(crate::spreads::SpreadError::InvalidStrikes.into());
-            }
-            crate::spreads::validate_strikes(
-                crate::spreads::SpreadType::try_from(u8::from(terms.to_chain().position_type()))?,
-                terms.to_chain().strike().value(),
-                upper.value(),
-            )?;
-            if rfq.quantity.value() == 0
-                || rfq.order_options.len() != 1
-                || rfq.order_options[0] != terms
-            {
-                return Err(QuoteBuildError::MarketBinding("spread pair"));
-            }
-        } else if rfq
-            .order_options
-            .iter()
-            .any(|option| option.is_spread() || option.position_type() != terms.position_type())
-        {
-            return Err(QuoteBuildError::MarketBinding("physical order_options"));
+        if rfq.quantity.value() == 0 {
+            return Err(QuoteBuildError::MarketBinding("quantity"));
         }
+        let offered_terms = offered_terms(terms, &rfq.order_options)
+            .ok_or(QuoteBuildError::MarketBinding("order_options"))?;
         let (market, market_expiry) = validate_market_binding(rfq, expected_program)?;
-        let mut offered_terms = Vec::with_capacity(1 + rfq.order_options.len());
-        offered_terms.push(terms);
-        offered_terms.extend(
-            rfq.order_options
-                .iter()
-                .copied()
-                .filter(|option| *option != terms),
-        );
-
+        let window_end = match &rfq.deal {
+            RfqDeal::Regular => None,
+            RfqDeal::Accumulator { window_end, .. } => Some(
+                QuoteExpiry::from_system_time(*window_end)
+                    .ok_or(QuoteBuildError::MarketBinding("window_end"))?,
+            ),
+        };
         Ok(Self {
             rfq_id: rfq.rfq_id,
-            chain_id: rfq.market_descriptor.chain_id.value(),
             program_id: expected_program,
             market,
             market_expiry,
+            window_end,
             taker: rfq.taker_owner.0,
             terms,
             quantity: rfq.quantity,
             offered_terms,
-            side,
+            decimals,
         })
+    }
+
+    #[must_use]
+    pub const fn decimals(&self) -> TokenDecimals {
+        self.decimals
     }
 
     #[must_use]
@@ -160,20 +189,10 @@ impl RfqBinding {
         self.quantity
     }
 
+    /// The package the taker gets.
     #[must_use]
-    pub const fn position_type(&self) -> PositionType {
-        self.terms.position_type()
-    }
-
-    /// Complete terms selected by the taker for this RFQ.
-    #[must_use]
-    pub const fn terms(&self) -> OptionTerms {
+    pub const fn terms(&self) -> Terms {
         self.terms
-    }
-
-    #[must_use]
-    pub const fn side(&self) -> TakerSide {
-        self.side
     }
 
     /// Latest `valid_until` the venue accepts for this RFQ.
@@ -182,23 +201,47 @@ impl RfqBinding {
         self.market_expiry
     }
 
-    /// Every term set this RFQ will accept a quote on.
+    /// Every package this RFQ accepts a quote on: the strike ladder of a single physical
+    /// option, otherwise the package alone.
     #[must_use]
-    pub fn offered_terms(&self) -> &[OptionTerms] {
+    pub fn offered_terms(&self) -> &[Terms] {
         &self.offered_terms
     }
 
-    /// Start a quote on this RFQ's requested terms.
-    pub const fn quote(&self) -> QuoteBuilder<'_> {
+    /// A quote on this RFQ's requested terms. `price` is per package unit: positive, the
+    /// taker pays; the SDK derives holder, writer, payer and the signed order from it. Give each
+    /// quote a fresh nonce to avoid duplicate order IDs.
+    pub fn quote(
+        &self,
+        window: impl Into<QuoteWindow>,
+        price: SignedPrice,
+        valid_until: QuoteExpiry,
+        nonce: Nonce,
+    ) -> QuoteBuilder<'_> {
         QuoteBuilder {
             binding: self,
             terms: self.terms,
-            price: None,
-            valid_until: None,
-            min_valid_until: None,
-            buffer_end: None,
-            nonce: None,
-            maker: None,
+            price,
+            valid_until,
+            window: window.into(),
+            nonce,
+        }
+    }
+}
+
+/// A ladder belongs to a single physical option and starts at its strike.
+fn offered_terms(terms: Terms, options: &OrderOptions) -> Option<Vec<Terms>> {
+    match options {
+        OrderOptions::Exact {} => Some(vec![terms]),
+        OrderOptions::Ladder { strikes } => {
+            let leg = terms.physical_single()?;
+            if strikes.first() != Some(&leg.strike) {
+                return None;
+            }
+            strikes
+                .iter()
+                .map(|&strike| Terms::physical(&[Leg { strike, ..leg }]).ok())
+                .collect()
         }
     }
 }
@@ -211,27 +254,11 @@ fn validate_market_binding(
     use solana_pubkey::Pubkey;
 
     let descriptor = &rfq.market_descriptor;
-    if descriptor.chain_id.value() != 0 {
-        return Err(MarketBinding("chain_id"));
-    }
     if descriptor.program_id.0 != expected_program {
         return Err(MarketBinding("program_id"));
     }
-    if descriptor.is_put != rfq.terms.position_type().is_put() {
-        return Err(MarketBinding("terms"));
-    }
     let underlying = descriptor.underlying_mint.0;
     let quote = descriptor.quote_mint.0;
-    let (collateral, settlement) = if rfq.terms.is_spread() {
-        (quote, quote)
-    } else if descriptor.is_put {
-        (quote, underlying)
-    } else {
-        (underlying, quote)
-    };
-    if descriptor.collateral_mint.0 != collateral || descriptor.settlement_mint.0 != settlement {
-        return Err(MarketBinding("collateral/settlement mint"));
-    }
     let expiry = descriptor
         .expiry_ts
         .duration_since(std::time::UNIX_EPOCH)
@@ -244,7 +271,6 @@ fn validate_market_binding(
         &Pubkey::new_from_array(underlying),
         &Pubkey::new_from_array(quote),
         expiry.as_secs(),
-        descriptor.is_put,
     )
     .to_bytes();
     let market = descriptor.market_pda.0;
@@ -259,7 +285,6 @@ pub(crate) fn market_pda(
     underlying_mint: &solana_pubkey::Pubkey,
     quote_mint: &solana_pubkey::Pubkey,
     expiry_ts: u64,
-    is_put: bool,
 ) -> solana_pubkey::Pubkey {
     solana_pubkey::Pubkey::find_program_address(
         &[
@@ -267,7 +292,6 @@ pub(crate) fn market_pda(
             underlying_mint.as_ref(),
             quote_mint.as_ref(),
             &expiry_ts.to_le_bytes(),
-            &[u8::from(is_put)],
         ],
         program_id,
     )
@@ -276,110 +300,58 @@ pub(crate) fn market_pda(
 
 #[derive(Debug, Clone, Copy)]
 struct Resolved {
-    price: Price,
+    price: SignedPrice,
+    open: crate::terms::Open,
     valid_until: QuoteExpiry,
     nonce: Nonce,
     maker: [u8; 32],
 }
 
-/// Accumulates the maker's side of a quote, then signs it.
+/// A quote on an [`RfqBinding`], signed with the maker owner in the preimage.
 #[derive(Debug, Clone)]
 #[must_use = "a builder does nothing until it is signed"]
 pub struct QuoteBuilder<'a> {
     binding: &'a RfqBinding,
-    terms: OptionTerms,
-    price: Option<Price>,
-    valid_until: Option<QuoteExpiry>,
-    min_valid_until: Option<QuoteExpiry>,
-    buffer_end: Option<QuoteExpiry>,
-    nonce: Option<Nonce>,
-    maker: Option<[u8; 32]>,
+    terms: Terms,
+    price: SignedPrice,
+    valid_until: QuoteExpiry,
+    window: QuoteWindow,
+    nonce: Nonce,
 }
 
 impl QuoteBuilder<'_> {
     /// Terms this builder will bind into the quote and signed preimage.
     #[must_use]
-    pub const fn selected_terms(&self) -> OptionTerms {
+    pub const fn selected_terms(&self) -> Terms {
         self.terms
     }
 
-    /// Quote alternative terms offered by the RFQ instead of its requested terms.
-    pub const fn terms(mut self, terms: OptionTerms) -> Self {
+    /// Quote another strike of a single physical option's ladder (`RfqBinding::offered_terms`).
+    pub const fn terms(mut self, terms: Terms) -> Self {
         self.terms = terms;
         self
     }
 
-    pub const fn price(mut self, price: Price) -> Self {
-        self.price = Some(price);
-        self
-    }
-
-    pub const fn valid_until(mut self, valid_until: QuoteExpiry) -> Self {
-        self.valid_until = Some(valid_until);
-        self
-    }
-
-    /// Earliest `valid_until` the venue accepts: now plus `min_quote_validity_seconds`
-    /// from `GET /api/v1/venue`.
-    pub const fn min_valid_until(mut self, min_valid_until: QuoteExpiry) -> Self {
-        self.min_valid_until = Some(min_valid_until);
-        self
-    }
-
-    /// Apply the venue's quote window at the current clock: the floor
-    /// `now + min_quote_validity_seconds`, and `valid_until − settlement_buffer_seconds`
-    /// must be after now.
-    #[cfg(feature = "http")]
-    pub fn venue(self, venue: &crate::http::Venue) -> Self {
-        self.quote_window(
-            venue.min_quote_validity_seconds,
-            venue.settlement_buffer_seconds,
-        )
-    }
-
-    /// [`Self::venue`] from the session's `Welcome` instead of HTTP.
-    pub fn welcome(self, welcome: &crate::ws::types::WelcomeData) -> Self {
-        self.quote_window(
-            welcome.min_quote_validity_seconds,
-            welcome.settlement_buffer_seconds,
-        )
-    }
-
-    fn quote_window(
-        mut self,
-        min_quote_validity_seconds: u32,
-        settlement_buffer_seconds: u32,
-    ) -> Self {
-        let after = |seconds: u32| QuoteExpiry::after(Duration::from_secs(u64::from(seconds)));
-        self.min_valid_until = after(min_quote_validity_seconds);
-        self.buffer_end = after(settlement_buffer_seconds);
-        self
-    }
-
-    pub const fn nonce(mut self, nonce: Nonce) -> Self {
-        self.nonce = Some(nonce);
-        self
-    }
-
-    /// Maker owner in the signed preimage, required even when it signs itself.
-    pub const fn maker_owner(mut self, owner: crate::Address32) -> Self {
-        self.maker = Some(*owner.as_bytes());
-        self
-    }
-
-    fn resolve(&self) -> Result<Resolved, QuoteBuildError> {
+    fn resolve(
+        &self,
+        now: QuoteExpiry,
+        maker_owner: Address32,
+    ) -> Result<Resolved, QuoteBuildError> {
         if !self.binding.offered_terms.contains(&self.terms) {
             return Err(QuoteBuildError::TermsNotOffered {
                 requested: self.terms,
                 offered: self.binding.offered_terms.clone(),
             });
         }
-        let valid_until = self
-            .valid_until
-            .ok_or(QuoteBuildError::Missing("valid_until"))?;
-        let min_valid_until = self
-            .min_valid_until
-            .ok_or(QuoteBuildError::Missing("min_valid_until"))?;
+        let (valid_until, window, price) = (self.valid_until, self.window, self.price);
+        let after = |from: QuoteExpiry, span: Duration| {
+            QuoteExpiry::from_unix_seconds(from.as_unix_seconds().saturating_add(span.as_secs()))
+        };
+        let min_valid_until = after(now, window.min_quote_validity);
+        let buffer_end = after(
+            self.binding.window_end.map_or(now, |end| end.max(now)),
+            window.settlement_buffer,
+        );
         if valid_until > self.binding.market_expiry {
             return Err(QuoteBuildError::ValidUntilAfterMarketExpiry {
                 valid_until,
@@ -392,32 +364,45 @@ impl QuoteBuilder<'_> {
                 min_valid_until,
             });
         }
-        if let Some(buffer_end) = self.buffer_end
-            && valid_until <= buffer_end
-        {
+        if valid_until <= buffer_end {
             return Err(QuoteBuildError::ValidUntilWithinSettlementBuffer {
                 valid_until,
                 buffer_end,
             });
         }
+        let open = self.terms.open(price)?;
+        let decimals = self.binding.decimals;
+        let premium = premium_atoms(
+            open.price,
+            Scale {
+                quantity: self.binding.quantity,
+                quote_decimals: decimals.quote,
+                underlying_decimals: decimals.underlying,
+            },
+        )?;
+        if premium == 0 && open.price != 0 {
+            return Err(QuoteBuildError::PremiumRoundsToZero {
+                price,
+                quantity: self.binding.quantity,
+            });
+        }
         Ok(Resolved {
-            price: self.price.ok_or(QuoteBuildError::Missing("price"))?,
+            price,
+            open,
             valid_until,
-            nonce: self.nonce.ok_or(QuoteBuildError::Missing("nonce"))?,
-            maker: self.maker.ok_or(QuoteBuildError::Missing("maker_owner"))?,
+            nonce: self.nonce,
+            maker: *maker_owner.as_bytes(),
         })
     }
 
     fn args_for(&self, resolved: Resolved) -> OrderPreimageArgs {
         OrderPreimageArgs {
-            chain_id: self.binding.chain_id,
             program_id: self.binding.program_id,
-            side: self.binding.side,
-            position_type: self.terms.position_type(),
+            is_taker_buy: resolved.open.taker_is_holder,
+            terms: resolved.open.chain,
             market: self.binding.market,
-            strike: self.terms.strike().value(),
             quantity: self.binding.quantity.value(),
-            gross_price: resolved.price.value(),
+            gross_price: resolved.open.price,
             valid_until: resolved.valid_until.as_unix_seconds(),
             maker: resolved.maker,
             taker: self.binding.taker,
@@ -425,28 +410,46 @@ impl QuoteBuilder<'_> {
         }
     }
 
-    /// The exact preimage the server will reconstruct for this quote.
+    /// The exact preimage fields the server will reconstruct for this quote.
     ///
     /// # Errors
     /// See [`QuoteBuildError`].
-    pub fn preimage_args(&self) -> Result<OrderPreimageArgs, QuoteBuildError> {
-        if self.terms.is_spread() {
-            return Err(crate::orders::OrderError::SpreadLayoutRequired.into());
-        }
-        Ok(self.args_for(self.resolve()?))
+    pub fn preimage_args(
+        &self,
+        maker_owner: Address32,
+    ) -> Result<OrderPreimageArgs, QuoteBuildError> {
+        self.preimage_args_at(clock()?, maker_owner)
     }
 
-    /// Sign with a local key.
-    ///
-    /// Reusable builder. Give each quote a fresh nonce to avoid duplicate order IDs.
+    fn preimage_args_at(
+        &self,
+        now: QuoteExpiry,
+        maker_owner: Address32,
+    ) -> Result<OrderPreimageArgs, QuoteBuildError> {
+        Ok(self.args_for(self.resolve(now, maker_owner)?))
+    }
+
+    /// Sign with a local key; `maker_owner` goes into the preimage, also when it signs itself.
     ///
     /// # Errors
     /// See [`QuoteBuildError`].
     pub fn sign<S: SignerLike + ?Sized>(
         &self,
+        maker_owner: Address32,
         signer: &S,
     ) -> Result<QuoteMessage, QuoteBuildError> {
-        let (resolved, order_id, signature) = self.sign_parts(signer)?;
+        self.sign_at(clock()?, maker_owner, signer)
+    }
+
+    fn sign_at<S: SignerLike + ?Sized>(
+        &self,
+        now: QuoteExpiry,
+        maker_owner: Address32,
+        signer: &S,
+    ) -> Result<QuoteMessage, QuoteBuildError> {
+        let resolved = self.resolve(now, maker_owner)?;
+        let order_id = compute_order_id(&self.args_for(resolved));
+        let signature = sign_order_id_with_signer(&order_id, signer);
         Ok(self.assemble(resolved, order_id, signature))
     }
 
@@ -459,69 +462,13 @@ impl QuoteBuilder<'_> {
     /// See [`QuoteBuildError`].
     pub async fn sign_with_async_signer<S: AsyncSignerLike + ?Sized>(
         &self,
+        maker_owner: Address32,
         signer: &S,
     ) -> Result<QuoteMessage, QuoteBuildError> {
-        let resolved = self.resolve()?;
-        let order_id = self.order_id(resolved)?;
+        let resolved = self.resolve(clock()?, maker_owner)?;
+        let order_id = compute_order_id(&self.args_for(resolved));
         let signature = crate::orders::sign_order_id_with_async_signer(&order_id, signer).await?;
         Ok(self.assemble(resolved, order_id, signature))
-    }
-
-    fn sign_parts<S: SignerLike + ?Sized>(
-        &self,
-        signer: &S,
-    ) -> Result<(Resolved, [u8; 32], [u8; 64]), QuoteBuildError> {
-        let resolved = self.resolve()?;
-        let order_id = self.order_id(resolved)?;
-        Ok((
-            resolved,
-            order_id,
-            sign_order_id_with_signer(&order_id, signer),
-        ))
-    }
-
-    pub fn spread_preimage_args(
-        &self,
-    ) -> Result<crate::orders::SpreadOrderPreimageArgs, QuoteBuildError> {
-        self.spread_args_for(self.resolve()?)
-    }
-
-    fn spread_args_for(
-        &self,
-        resolved: Resolved,
-    ) -> Result<crate::orders::SpreadOrderPreimageArgs, QuoteBuildError> {
-        let args = self.args_for(resolved);
-        Ok(crate::orders::SpreadOrderPreimageArgs {
-            chain_id: args.chain_id,
-            program_id: args.program_id,
-            side: args.side,
-            position_type: crate::spreads::SpreadType::try_from(u8::from(
-                self.terms.to_chain().position_type(),
-            ))?,
-            market: args.market,
-            lower_strike: self.terms.to_chain().strike().value(),
-            upper_strike: self
-                .terms
-                .upper_strike()
-                .ok_or(QuoteBuildError::MarketBinding("spread terms"))?
-                .value(),
-            quantity: args.quantity,
-            gross_price: args.gross_price,
-            valid_until: args.valid_until,
-            maker: args.maker,
-            taker: args.taker,
-            nonce: args.nonce,
-        })
-    }
-
-    fn order_id(&self, resolved: Resolved) -> Result<[u8; 32], QuoteBuildError> {
-        if self.terms.is_spread() {
-            Ok(crate::orders::compute_spread_order_id(
-                &self.spread_args_for(resolved)?,
-            )?)
-        } else {
-            Ok(compute_order_id(&self.args_for(resolved))?)
-        }
     }
 
     fn assemble(
@@ -533,7 +480,6 @@ impl QuoteBuilder<'_> {
         QuoteMessage {
             rfq_id: self.binding.rfq_id,
             terms: self.terms,
-            side: self.binding.side,
             price: resolved.price,
             valid_until: resolved.valid_until,
             nonce: resolved.nonce,
@@ -541,6 +487,10 @@ impl QuoteBuilder<'_> {
             signature: encode_base58(&signature),
         }
     }
+}
+
+fn clock() -> Result<QuoteExpiry, QuoteBuildError> {
+    QuoteExpiry::after(Duration::ZERO).ok_or(QuoteBuildError::ClockBeforeEpoch)
 }
 
 impl QuoteMessage {
@@ -551,7 +501,6 @@ impl QuoteMessage {
             replaced_order_id: old_order_id,
             rfq_id: self.rfq_id,
             terms: self.terms,
-            side: self.side,
             price: self.price,
             valid_until: self.valid_until,
             nonce: self.nonce,
@@ -563,4 +512,4 @@ impl QuoteMessage {
 
 #[cfg(test)]
 #[path = "quote_tests.rs"]
-mod tests;
+pub(crate) mod tests;

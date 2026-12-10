@@ -27,11 +27,11 @@ pub use account::{
 #[cfg(feature = "chain-rpc")]
 pub use counterparty::Counterparty;
 pub use crank::{
-    CapitalStep, VaultView, WindowClock, WindowPolicy, WindowTracker, WithdrawalPlan, next_step,
-    plan_withdrawals,
+    CapitalAction, CapitalStep, VaultView, WindowClock, WindowPolicy, WindowTracker,
+    WithdrawalPlan, next_action, next_step, plan_withdrawals,
 };
 pub use error::VaultChainError;
-pub use governance::{VaultGovernanceUpdate, VaultGovernanceUpdateKind, VaultPolicyUpdate};
+pub use governance::{VaultGovernanceUpdate, VaultGovernanceUpdateKind};
 pub use manager::{
     CapitalBatchShape, DepositPayout, VAULT_CAPITAL_BATCH_USERS, VaultAddresses, VaultManager,
     VaultManagerArgs, WithdrawalPayout, vault_capital_batch_compute_units,
@@ -49,9 +49,9 @@ pub use served::{
 };
 pub use trading::{
     MAX_VAULT_SWAP_HOPS, MAX_VAULT_SWAP_PATH_ACCOUNTS, MAX_VAULT_SWAP_ROUTE_ACCOUNTS,
-    MAX_VAULT_SWAP_ROUTE_DATA, VaultOpenPosition, VaultOpenTerms, VaultPositionAddresses,
-    VaultPositionRef, VaultSpreadTerms, VaultStagingAsset, VaultSwapAmountOffset, VaultSwapHop,
-    VaultSwapKind, VaultSwapPlan, VaultTradeTerms,
+    MAX_VAULT_SWAP_ROUTE_DATA, VaultOpenPosition, VaultPositionAddresses, VaultPositionRef,
+    VaultStagingAsset, VaultSwapAmountOffset, VaultSwapHop, VaultSwapKind, VaultSwapPlan,
+    VaultTradeTerms,
 };
 
 #[cfg(test)]
@@ -66,4 +66,4 @@ mod router_tests;
 mod owner_tests;
 
 #[cfg(test)]
-pub(crate) mod spread_tests;
+pub(crate) mod structure_tests;

@@ -141,6 +141,38 @@ pub fn next_step(
     }
 }
 
+/// What the capital cycle sends next: a [`CapitalStep`], or `FinalizeShutdown` for a closing
+/// vault whose `capital_fallback_delay_secs` has passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapitalAction {
+    Step(CapitalStep),
+    FinalizeShutdown,
+}
+
+#[must_use]
+pub fn next_action(
+    vault: &VaultAccount,
+    window: WindowClock,
+    policy: WindowPolicy,
+    now_unix: u64,
+) -> Option<CapitalAction> {
+    if let Some(step) = next_step(VaultView::from(vault), window, policy) {
+        return Some(CapitalAction::Step(step));
+    }
+    let fallback_due = vault.safety == VaultSafety::Closing
+        && matches!(
+            vault.phase,
+            VaultPhase::Idle | VaultPhase::ProcessingCapital
+        )
+        && vault.closing_started_at != 0
+        && vault.staging.open.is_none()
+        && vault
+            .closing_started_at
+            .checked_add(vault.capital_fallback_delay_secs)
+            .is_some_and(|opens_at| now_unix >= opens_at);
+    fallback_due.then_some(CapitalAction::FinalizeShutdown)
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct WithdrawalPlan {
     pub partial: Vec<Pubkey>,

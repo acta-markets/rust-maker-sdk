@@ -1,0 +1,602 @@
+{
+  "collars": [
+    {
+      "amounts": {
+        "put_notional": "225000000",
+        "top_up": "75000000",
+        "underlying": "2500000000"
+      },
+      "call_strike": "120000000000",
+      "encoded": "0200046bf41400000001ff00b08ef01b00000000010000000000000000000000000000000000000000",
+      "put_strike": "90000000000",
+      "zones": [
+        {
+          "net_call_units": "0",
+          "price": "0",
+          "zone": "put"
+        },
+        {
+          "net_call_units": "0",
+          "price": "75000000000",
+          "zone": "put"
+        },
+        {
+          "net_call_units": "0",
+          "price": "85000000000",
+          "zone": "put"
+        },
+        {
+          "net_call_units": "0",
+          "price": "100000000000",
+          "zone": "between"
+        },
+        {
+          "net_call_units": "0",
+          "price": "115000000000",
+          "zone": "between"
+        },
+        {
+          "net_call_units": "100000000",
+          "price": "125000000000",
+          "zone": "call"
+        },
+        {
+          "net_call_units": "2200000000",
+          "price": "1000000000000",
+          "zone": "call"
+        }
+      ]
+    },
+    {
+      "amounts": {
+        "put_notional": "212500000",
+        "top_up": "75000000",
+        "underlying": "2500000000"
+      },
+      "call_strike": "115000000000",
+      "encoded": "02001265ca1300000001ff00be88c61a00000000010000000000000000000000000000000000000000",
+      "put_strike": "85000000000",
+      "zones": [
+        {
+          "net_call_units": "0",
+          "price": "0",
+          "zone": "put"
+        },
+        {
+          "net_call_units": "0",
+          "price": "75000000000",
+          "zone": "put"
+        },
+        {
+          "net_call_units": "0",
+          "price": "85000000000",
+          "zone": "between"
+        },
+        {
+          "net_call_units": "0",
+          "price": "100000000000",
+          "zone": "between"
+        },
+        {
+          "net_call_units": "0",
+          "price": "115000000000",
+          "zone": "between"
+        },
+        {
+          "net_call_units": "200000000",
+          "price": "125000000000",
+          "zone": "call"
+        },
+        {
+          "net_call_units": "2212500000",
+          "price": "1000000000000",
+          "zone": "call"
+        }
+      ]
+    }
+  ],
+  "price_scale": "1000000000",
+  "scale": {
+    "quantity": "2500000000",
+    "quote_decimals": 6,
+    "underlying_decimals": 9
+  },
+  "structures": [
+    {
+      "collateral": {
+        "holder": "0",
+        "writer": "250000000"
+      },
+      "encoded": "0100e87648170000000101000000000000000000000000000000000000000000000000000000000000",
+      "input": [
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "100000000000"
+        }
+      ],
+      "losses": {
+        "holder": "0",
+        "writer": "100000000000"
+      },
+      "name": "cash_put",
+      "settlements": [
+        {
+          "holder": "250000000",
+          "payoff": "100000000000",
+          "price": "0",
+          "writer": "0"
+        },
+        {
+          "holder": "62500000",
+          "payoff": "25000000000",
+          "price": "75000000000",
+          "writer": "187500000"
+        },
+        {
+          "holder": "37500000",
+          "payoff": "15000000000",
+          "price": "85000000000",
+          "writer": "212500000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "100000000000",
+          "writer": "250000000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "115000000000",
+          "writer": "250000000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "125000000000",
+          "writer": "250000000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "1000000000000",
+          "writer": "250000000"
+        }
+      ]
+    },
+    {
+      "collateral": {
+        "holder": "0",
+        "writer": "50000000"
+      },
+      "encoded": "0200e8764817000000000100b08ef01b00000000ff0000000000000000000000000000000000000000",
+      "input": [
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "120000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "100000000000"
+        }
+      ],
+      "losses": {
+        "holder": "0",
+        "writer": "20000000000"
+      },
+      "name": "call_spread",
+      "settlements": [
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "0",
+          "writer": "50000000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "75000000000",
+          "writer": "50000000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "85000000000",
+          "writer": "50000000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "100000000000",
+          "writer": "50000000"
+        },
+        {
+          "holder": "37500000",
+          "payoff": "15000000000",
+          "price": "115000000000",
+          "writer": "12500000"
+        },
+        {
+          "holder": "50000000",
+          "payoff": "20000000000",
+          "price": "125000000000",
+          "writer": "0"
+        },
+        {
+          "holder": "50000000",
+          "payoff": "20000000000",
+          "price": "1000000000000",
+          "writer": "0"
+        }
+      ]
+    },
+    {
+      "collateral": {
+        "holder": "0",
+        "writer": "50000000"
+      },
+      "encoded": "0200205fa01200000001ff00e876481700000001010000000000000000000000000000000000000000",
+      "input": [
+        {
+          "kind": "put",
+          "ratio": -1,
+          "strike": "80000000000"
+        },
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "100000000000"
+        }
+      ],
+      "losses": {
+        "holder": "0",
+        "writer": "20000000000"
+      },
+      "name": "put_spread",
+      "settlements": [
+        {
+          "holder": "50000000",
+          "payoff": "20000000000",
+          "price": "0",
+          "writer": "0"
+        },
+        {
+          "holder": "50000000",
+          "payoff": "20000000000",
+          "price": "75000000000",
+          "writer": "0"
+        },
+        {
+          "holder": "37500000",
+          "payoff": "15000000000",
+          "price": "85000000000",
+          "writer": "12500000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "100000000000",
+          "writer": "50000000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "115000000000",
+          "writer": "50000000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "125000000000",
+          "writer": "50000000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "1000000000000",
+          "writer": "50000000"
+        }
+      ]
+    },
+    {
+      "collateral": {
+        "holder": "0",
+        "writer": "25000000"
+      },
+      "encoded": "0300046bf414000000000100e876481700000000fe00cc829c19000000000100000000000000000000",
+      "input": [
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "90000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -2,
+          "strike": "100000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "110000000000"
+        }
+      ],
+      "losses": {
+        "holder": "0",
+        "writer": "10000000000"
+      },
+      "name": "butterfly",
+      "settlements": [
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "0",
+          "writer": "25000000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "75000000000",
+          "writer": "25000000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "85000000000",
+          "writer": "25000000"
+        },
+        {
+          "holder": "25000000",
+          "payoff": "10000000000",
+          "price": "100000000000",
+          "writer": "0"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "115000000000",
+          "writer": "25000000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "125000000000",
+          "writer": "25000000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "1000000000000",
+          "writer": "25000000"
+        }
+      ]
+    },
+    {
+      "collateral": {
+        "holder": "0",
+        "writer": "25000000"
+      },
+      "encoded": "0400205fa01200000001ff00046bf414000000010100cc829c19000000000100b08ef01b00000000ff",
+      "input": [
+        {
+          "kind": "put",
+          "ratio": -1,
+          "strike": "80000000000"
+        },
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "90000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "110000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "120000000000"
+        }
+      ],
+      "losses": {
+        "holder": "0",
+        "writer": "10000000000"
+      },
+      "name": "iron_condor",
+      "settlements": [
+        {
+          "holder": "25000000",
+          "payoff": "10000000000",
+          "price": "0",
+          "writer": "0"
+        },
+        {
+          "holder": "25000000",
+          "payoff": "10000000000",
+          "price": "75000000000",
+          "writer": "0"
+        },
+        {
+          "holder": "12500000",
+          "payoff": "5000000000",
+          "price": "85000000000",
+          "writer": "12500000"
+        },
+        {
+          "holder": "0",
+          "payoff": "0",
+          "price": "100000000000",
+          "writer": "25000000"
+        },
+        {
+          "holder": "12500000",
+          "payoff": "5000000000",
+          "price": "115000000000",
+          "writer": "12500000"
+        },
+        {
+          "holder": "25000000",
+          "payoff": "10000000000",
+          "price": "125000000000",
+          "writer": "0"
+        },
+        {
+          "holder": "25000000",
+          "payoff": "10000000000",
+          "price": "1000000000000",
+          "writer": "0"
+        }
+      ]
+    },
+    {
+      "collateral": {
+        "holder": "25000000",
+        "writer": "25000000"
+      },
+      "encoded": "0400205fa012000000010100046bf41400000001ff00cc829c19000000000100b08ef01b00000000ff",
+      "input": [
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "80000000000"
+        },
+        {
+          "kind": "put",
+          "ratio": -1,
+          "strike": "90000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "110000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "120000000000"
+        }
+      ],
+      "losses": {
+        "holder": "10000000000",
+        "writer": "10000000000"
+      },
+      "name": "financed_call_spread",
+      "settlements": [
+        {
+          "holder": "0",
+          "payoff": "-10000000000",
+          "price": "0",
+          "writer": "50000000"
+        },
+        {
+          "holder": "0",
+          "payoff": "-10000000000",
+          "price": "75000000000",
+          "writer": "50000000"
+        },
+        {
+          "holder": "12500000",
+          "payoff": "-5000000000",
+          "price": "85000000000",
+          "writer": "37500000"
+        },
+        {
+          "holder": "25000000",
+          "payoff": "0",
+          "price": "100000000000",
+          "writer": "25000000"
+        },
+        {
+          "holder": "37500000",
+          "payoff": "5000000000",
+          "price": "115000000000",
+          "writer": "12500000"
+        },
+        {
+          "holder": "50000000",
+          "payoff": "10000000000",
+          "price": "125000000000",
+          "writer": "0"
+        },
+        {
+          "holder": "50000000",
+          "payoff": "10000000000",
+          "price": "1000000000000",
+          "writer": "0"
+        }
+      ]
+    },
+    {
+      "collateral": {
+        "holder": "150000000",
+        "writer": "50000000"
+      },
+      "encoded": "0200205fa01200000001fe00e876481700000001010000000000000000000000000000000000000000",
+      "input": [
+        {
+          "kind": "put",
+          "ratio": -2,
+          "strike": "80000000000"
+        },
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "100000000000"
+        }
+      ],
+      "losses": {
+        "holder": "60000000000",
+        "writer": "20000000000"
+      },
+      "name": "put_ratio",
+      "settlements": [
+        {
+          "holder": "0",
+          "payoff": "-60000000000",
+          "price": "0",
+          "writer": "200000000"
+        },
+        {
+          "holder": "187500000",
+          "payoff": "15000000000",
+          "price": "75000000000",
+          "writer": "12500000"
+        },
+        {
+          "holder": "187500000",
+          "payoff": "15000000000",
+          "price": "85000000000",
+          "writer": "12500000"
+        },
+        {
+          "holder": "150000000",
+          "payoff": "0",
+          "price": "100000000000",
+          "writer": "50000000"
+        },
+        {
+          "holder": "150000000",
+          "payoff": "0",
+          "price": "115000000000",
+          "writer": "50000000"
+        },
+        {
+          "holder": "150000000",
+          "payoff": "0",
+          "price": "125000000000",
+          "writer": "50000000"
+        },
+        {
+          "holder": "150000000",
+          "payoff": "0",
+          "price": "1000000000000",
+          "writer": "50000000"
+        }
+      ]
+    }
+  ]
+}

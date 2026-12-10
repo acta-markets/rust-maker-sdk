@@ -4,48 +4,16 @@ use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::signing::sign_verified;
-use crate::types::{PositionType, TakerSide};
+use crate::terms::{ChainTerms, LEGS_BYTES};
 use crate::wire::{WireError, decode_base58_32, decode_base58_64, encode_base58, encode_hex};
 use crate::{AsyncSignerLike, SigningError};
 
 pub const ORDER_ID_LEN: usize = 32;
 pub const ORDER_DOMAIN_TAG: [u8; 4] = *b"ACTA";
 
-const TAG_LEN: usize = 4;
-const CHAIN_ID_LEN: usize = 8;
-const PUBKEY_LEN: usize = 32;
-const BOOL_LEN: usize = 1;
-const U64_LEN: usize = 8;
-const HEADER_LEN: usize = TAG_LEN + CHAIN_ID_LEN + PUBKEY_LEN;
-
-const OFF_IS_TAKER_BUY: usize = 0;
-const OFF_POSITION_TYPE: usize = OFF_IS_TAKER_BUY + BOOL_LEN;
-const OFF_MARKET: usize = OFF_POSITION_TYPE + BOOL_LEN;
-const OFF_STRIKE: usize = OFF_MARKET + PUBKEY_LEN;
-const OFF_QUANTITY: usize = OFF_STRIKE + U64_LEN;
-const OFF_GROSS_PRICE: usize = OFF_QUANTITY + U64_LEN;
-const OFF_VALID_UNTIL: usize = OFF_GROSS_PRICE + U64_LEN;
-const OFF_MAKER: usize = OFF_VALID_UNTIL + U64_LEN;
-const OFF_TAKER: usize = OFF_MAKER + PUBKEY_LEN;
-const OFF_NONCE: usize = OFF_TAKER + PUBKEY_LEN;
-const _: () = assert!(HEADER_LEN + OFF_NONCE + U64_LEN == ORDER_PREIMAGE_LEN);
-
-/// Layout: tag(4) + chain_id(8) + program_id(32) + is_taker_buy(1) +
-///         position_type(1) + market(32) + strike(8) + quantity(8) +
-///         gross_price(8) + valid_until(8) + maker(32) + taker(32) + nonce(8)
-pub const ORDER_PREIMAGE_LEN: usize = TAG_LEN
-    + CHAIN_ID_LEN
-    + PUBKEY_LEN
-    + BOOL_LEN
-    + BOOL_LEN
-    + PUBKEY_LEN
-    + U64_LEN
-    + U64_LEN
-    + U64_LEN
-    + U64_LEN
-    + PUBKEY_LEN
-    + PUBKEY_LEN
-    + U64_LEN;
+/// tag(4) chain_id(8) program_id(32) is_taker_buy(1) position_type(1) market(32) strike(8)
+/// quantity(8) gross_price(8) valid_until(8) maker(32) taker(32) nonce(8).
+pub const ORDER_PREIMAGE_LEN: usize = 182;
 
 /// Synchronous order signer.
 pub trait SignerLike {
@@ -112,14 +80,14 @@ impl SignerLike for BytesSigner {
     }
 }
 
+/// The fields an order signs. `terms` is what the position stores; makers get it from
+/// [`crate::terms::Terms::open`] through [`crate::QuoteBuilder`].
 #[derive(Debug, Clone)]
 pub struct OrderPreimageArgs {
-    pub chain_id: u64,
     pub program_id: [u8; 32],
-    pub side: TakerSide,
-    pub position_type: PositionType,
+    pub is_taker_buy: bool,
+    pub terms: ChainTerms,
     pub market: [u8; 32],
-    pub strike: u64,
     pub quantity: u64,
     pub gross_price: u64,
     pub valid_until: u64,
@@ -130,8 +98,6 @@ pub struct OrderPreimageArgs {
 
 #[derive(Debug, Error)]
 pub enum OrderError {
-    #[error("spread types require the spread order layout")]
-    SpreadLayoutRequired,
     #[error("keypair public key does not match its secret key")]
     KeypairPublicKeyMismatch,
     #[error("invalid signing key: {0}")]
@@ -144,57 +110,50 @@ pub enum OrderError {
     Wire(#[from] WireError),
 }
 
-pub fn build_order_preimage(
-    args: &OrderPreimageArgs,
-) -> Result<[u8; ORDER_PREIMAGE_LEN], OrderError> {
-    if args.position_type.is_spread() {
-        return Err(OrderError::SpreadLayoutRequired);
+/// Solana's chain id in every order preimage.
+pub const SOLANA_CHAIN_ID: u64 = 0;
+
+/// Cash structures and collars append their legs and payer to the physical layout.
+pub const STRUCTURE_ORDER_PREIMAGE_LEN: usize = ORDER_PREIMAGE_LEN + LEGS_BYTES + 1;
+
+/// The physical layout for covered calls and cash-secured puts, the structure layout otherwise.
+#[must_use]
+pub fn build_order_preimage(args: &OrderPreimageArgs) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(STRUCTURE_ORDER_PREIMAGE_LEN);
+    buf.extend_from_slice(&ORDER_DOMAIN_TAG);
+    buf.extend_from_slice(&SOLANA_CHAIN_ID.to_le_bytes());
+    buf.extend_from_slice(&args.program_id);
+    buf.push(u8::from(args.is_taker_buy));
+    buf.push(args.terms.position_type() as u8);
+    buf.extend_from_slice(&args.market);
+    for value in [
+        args.terms.strike(),
+        args.quantity,
+        args.gross_price,
+        args.valid_until,
+    ] {
+        buf.extend_from_slice(&value.to_le_bytes());
     }
-    Ok(build_physical_order_preimage(
-        args,
-        args.position_type == PositionType::CashSecuredPut,
-    ))
-}
-
-pub(crate) fn build_physical_order_preimage(
-    args: &OrderPreimageArgs,
-    is_put: bool,
-) -> [u8; ORDER_PREIMAGE_LEN] {
-    let mut buf = [0u8; ORDER_PREIMAGE_LEN];
-    buf[0..TAG_LEN].copy_from_slice(&ORDER_DOMAIN_TAG);
-    buf[TAG_LEN..TAG_LEN + CHAIN_ID_LEN].copy_from_slice(&args.chain_id.to_le_bytes());
-    buf[TAG_LEN + CHAIN_ID_LEN..HEADER_LEN].copy_from_slice(&args.program_id);
-
-    let b = HEADER_LEN;
-    buf[b + OFF_IS_TAKER_BUY] = u8::from(args.side.is_taker_buy());
-    buf[b + OFF_POSITION_TYPE] = u8::from(is_put);
-    buf[b + OFF_MARKET..b + OFF_MARKET + PUBKEY_LEN].copy_from_slice(&args.market);
-    buf[b + OFF_STRIKE..b + OFF_STRIKE + U64_LEN].copy_from_slice(&args.strike.to_le_bytes());
-    buf[b + OFF_QUANTITY..b + OFF_QUANTITY + U64_LEN].copy_from_slice(&args.quantity.to_le_bytes());
-    buf[b + OFF_GROSS_PRICE..b + OFF_GROSS_PRICE + U64_LEN]
-        .copy_from_slice(&args.gross_price.to_le_bytes());
-    buf[b + OFF_VALID_UNTIL..b + OFF_VALID_UNTIL + U64_LEN]
-        .copy_from_slice(&args.valid_until.to_le_bytes());
-    buf[b + OFF_MAKER..b + OFF_MAKER + PUBKEY_LEN].copy_from_slice(&args.maker);
-    buf[b + OFF_TAKER..b + OFF_TAKER + PUBKEY_LEN].copy_from_slice(&args.taker);
-    buf[b + OFF_NONCE..b + OFF_NONCE + U64_LEN].copy_from_slice(&args.nonce.to_le_bytes());
+    buf.extend_from_slice(&args.maker);
+    buf.extend_from_slice(&args.taker);
+    buf.extend_from_slice(&args.nonce.to_le_bytes());
+    if args.terms.position_type().has_legs() {
+        buf.extend_from_slice(args.terms.legs_bytes());
+        buf.push(args.terms.payer() as u8);
+    }
     buf
 }
 
-pub fn hash_order_preimage(preimage: &[u8; ORDER_PREIMAGE_LEN]) -> [u8; ORDER_ID_LEN] {
-    let digest = Sha256::digest(preimage);
-    digest.into()
-}
-
-pub fn compute_order_id(args: &OrderPreimageArgs) -> Result<[u8; ORDER_ID_LEN], OrderError> {
-    Ok(hash_order_preimage(&build_order_preimage(args)?))
+#[must_use]
+pub fn compute_order_id(args: &OrderPreimageArgs) -> [u8; ORDER_ID_LEN] {
+    Sha256::digest(build_order_preimage(args)).into()
 }
 
 pub fn order_id_hex(order_id: &[u8; ORDER_ID_LEN]) -> String {
     encode_hex(order_id)
 }
 
-pub fn order_preimage_hex(preimage: &[u8; ORDER_PREIMAGE_LEN]) -> String {
+pub fn order_preimage_hex(preimage: &[u8]) -> String {
     encode_hex(preimage)
 }
 
@@ -278,6 +237,3 @@ pub fn sign_order_id_from_base58_keypair(
 fn decode_hex32(hex_str: &str) -> Result<[u8; 32], OrderError> {
     crate::wire::decode_hex_32(hex_str).map_err(OrderError::Wire)
 }
-
-mod spreads;
-pub use spreads::*;

@@ -1,24 +1,26 @@
-use crate::ChainPositionType;
-use crate::types::amounts::scaled_quote_amount;
-
 use super::ChainError;
+use crate::terms::{PositionType, Scale, quote_atoms};
+use crate::types::ids::{Decimals, Quantity};
 
 pub(super) fn required_settlement(
-    position_type: u8,
+    position_type: PositionType,
     strike: u64,
     quantity: u64,
     quote_decimals: u8,
     underlying_decimals: u8,
 ) -> Result<u64, ChainError> {
-    match ChainPositionType::try_from(position_type) {
-        Ok(ChainPositionType::CoveredCall) => {
-            scaled_quote_amount(strike, quantity, quote_decimals, underlying_decimals)
-                .ok_or(ChainError::SettlementAmountOverflow)
+    match position_type {
+        PositionType::CoveredCall => {
+            let scale = Scale {
+                quantity: Quantity::new(quantity),
+                quote_decimals: Decimals::new(quote_decimals),
+                underlying_decimals: Decimals::new(underlying_decimals),
+            };
+            quote_atoms(u128::from(strike), scale, false)
+                .map_err(|_| ChainError::SettlementAmountOverflow)
         }
-        Ok(ChainPositionType::CashSecuredPut) => Ok(quantity),
-        Ok(ChainPositionType::CallSpread | ChainPositionType::PutSpread) | Err(_) => {
-            Err(ChainError::InvalidPositionType(position_type))
-        }
+        PositionType::CashSecuredPut => Ok(quantity),
+        other => Err(ChainError::InvalidPositionType(other as u8)),
     }
 }
 

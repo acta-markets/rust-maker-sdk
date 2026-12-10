@@ -7,7 +7,6 @@
     "caps_authority_unavailable": "refresh",
     "challenge_mismatch": "fix_request",
     "challenge_not_issued": "fix_request",
-    "clock_error": "retry",
     "duplicate_quote": "reconcile",
     "duplicate_rfq_id": "reconcile",
     "hello_already_sent": "fix_request",
@@ -19,7 +18,6 @@
     "invalid_amount": "fix_request",
     "invalid_cursor": "fix_request",
     "invalid_limit": "fix_request",
-    "invalid_products": "fix_request",
     "invalid_program_id": "stop",
     "invalid_quantity_size_rule": "fix_request",
     "invalid_signature": "fix_request",
@@ -39,12 +37,15 @@
     "market_finalized": "stop",
     "market_not_found": "fix_request",
     "market_pre_expiry": "stop",
+    "mint_not_in_scope": "fix_request",
     "missing_size_rule_for_underlying_mint": "stop",
     "missing_tick_for_underlying_mint": "stop",
     "operator_mismatch": "fix_request",
     "order_already_submitted": "reconcile",
+    "package_invalid_strikes": "fix_request",
+    "package_not_allowed": "fix_request",
+    "package_premium_invalid": "fix_request",
     "parse_error": "fix_request",
-    "product_not_allowed": "fix_request",
     "pubkey_mismatch": "fix_request",
     "quote_identity_mismatch": "fix_request",
     "quote_refresh_required": "refresh",
@@ -58,9 +59,6 @@
     "session_limit_exceeded": "stop",
     "session_replaced": "stop",
     "sponsored_tx_not_ready": "retry",
-    "spread_invalid_strikes": "fix_request",
-    "spread_premium_invalid": "fix_request",
-    "spread_tick_violation": "fix_request",
     "subscription_scope_too_large": "fix_request",
     "temporarily_unavailable": "retry",
     "time_overflow": "fix_request",
@@ -140,7 +138,7 @@
       }
     },
     {
-      "action": "refresh",
+      "action": "reconcile",
       "error": {
         "data": {
           "reason": "rfq_locked"

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU64;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -9,8 +10,8 @@ use solana_pubkey::Pubkey;
 use super::manager::VaultManager;
 use super::price_route::PriceRoute;
 use super::trading::{
-    NO_AMOUNT_OFFSET, VaultOpenTerms, VaultStagingAsset, VaultSwapAmountOffset, VaultSwapHop,
-    VaultSwapKind, VaultSwapPlan,
+    NO_AMOUNT_OFFSET, VaultStagingAsset, VaultSwapAmountOffset, VaultSwapHop, VaultSwapKind,
+    VaultSwapPlan, VaultTradeTerms,
 };
 use super::{VaultAccount, VaultChainError, pda};
 use crate::chain::ix::{
@@ -142,61 +143,62 @@ pub struct ComputeBudgetBounds {
 #[derive(Debug, Clone, Copy)]
 pub enum VaultOpenIntent<'a> {
     /// The vault writes and sells to an external maker
-    /// (`OpenPositionForVaultWriter` or `OpenSpreadForVaultWriter`, holder byte 0).
+    /// (`OpenPositionForVaultWriter` or `OpenStructureForVaultWriter`, holder byte 0).
     Sale {
         /// The deployment's checked `GlobalConfig.hot_authority`; it pays and signs.
         keeper: Pubkey,
         writer: &'a VaultManager,
         maker_owner: Pubkey,
         maker_quote_signer: Pubkey,
-        terms: VaultOpenTerms,
+        terms: VaultTradeTerms,
     },
     /// The vault writes against another vault's quote
-    /// (`OpenPositionBetweenVaults` or `OpenSpreadBetweenVaults`).
+    /// (`OpenPositionBetweenVaults` or `OpenStructureBetweenVaults`).
     BetweenVaults {
         /// The deployment's checked `GlobalConfig.hot_authority`; it pays and signs.
         keeper: Pubkey,
         writer: &'a VaultManager,
         holder: &'a VaultManager,
-        terms: VaultOpenTerms,
+        terms: VaultTradeTerms,
     },
     /// An external taker writes against the vault's quote
-    /// (`OpenPositionForVaultHolder` or `OpenSpreadForVaultHolder`).
+    /// (`OpenPositionForVaultHolder` or `OpenStructureForVaultHolder`). Checked by the taker's
+    /// wallet with [`verify_vault_open`], never by the vault, which signs only its quote.
     Fill {
         /// The deployment's checked `GlobalConfig.hot_authority`; it pays and signs.
         keeper: Pubkey,
         holder: &'a VaultManager,
         taker: Pubkey,
-        terms: VaultOpenTerms,
+        terms: VaultTradeTerms,
     },
     /// A wallet buys what the vault writes; the wallet signs and pays, the vault delegate
-    /// signed the quote (`OpenPositionForVaultWriter` or `OpenSpreadForVaultWriter`, holder
+    /// signed the quote (`OpenPositionForVaultWriter` or `OpenStructureForVaultWriter`, holder
     /// byte 1). Checked by the buying wallet, never by the vault.
     Buy {
         /// The deployment's checked `GlobalConfig.hot_authority`; it pays and signs.
         keeper: Pubkey,
         writer: &'a VaultManager,
         holder: Pubkey,
-        terms: VaultOpenTerms,
+        terms: VaultTradeTerms,
     },
     /// The vault buys what a Maker writes from custody
-    /// (`OpenPositionForVaultTakerBuy` or `OpenSpreadForVaultTakerBuy`).
+    /// (`OpenPositionForVaultTakerBuy` or `OpenStructureForVaultTakerBuy`).
     Purchase {
         /// The deployment's checked `GlobalConfig.hot_authority`; it pays and signs.
         keeper: Pubkey,
         holder: &'a VaultManager,
         maker_owner: Pubkey,
         maker_quote_signer: Pubkey,
-        terms: VaultOpenTerms,
+        terms: VaultTradeTerms,
     },
     /// The vault buys what another vault writes; the writer's delegate signed the quote
-    /// (`OpenPositionBetweenVaultsTakerBuy` or `OpenSpreadBetweenVaultsTakerBuy`).
+    /// (`OpenPositionBetweenVaultsTakerBuy` or `OpenStructureBetweenVaultsTakerBuy`).
     PurchaseFromVault {
         /// The deployment's checked `GlobalConfig.hot_authority`; it pays and signs.
         keeper: Pubkey,
         writer: &'a VaultManager,
         holder: &'a VaultManager,
-        terms: VaultOpenTerms,
+        terms: VaultTradeTerms,
     },
 }
 
@@ -256,14 +258,7 @@ pub fn verify_vault_open(
             keeper,
             writer.args.actor,
             maker_quote_signer,
-            match terms {
-                VaultOpenTerms::Physical(terms) => {
-                    writer.open_position_as_writer(keeper, maker_owner, &terms)?
-                }
-                VaultOpenTerms::Spread(terms) => {
-                    writer.open_spread_as_writer(keeper, maker_owner, &terms)?
-                }
-            },
+            writer.open_position_as_writer(keeper, maker_owner, &terms)?,
         ),
         VaultOpenIntent::BetweenVaults {
             keeper,
@@ -274,14 +269,7 @@ pub fn verify_vault_open(
             keeper,
             writer.args.actor,
             holder.args.delegate_authority,
-            match terms {
-                VaultOpenTerms::Physical(terms) => {
-                    writer.open_position_with_vault_holder(keeper, holder, &terms)?
-                }
-                VaultOpenTerms::Spread(terms) => {
-                    writer.open_spread_with_vault_holder(keeper, holder, &terms)?
-                }
-            },
+            writer.open_position_with_vault_holder(keeper, holder, &terms)?,
         ),
         VaultOpenIntent::Fill {
             keeper,
@@ -292,14 +280,7 @@ pub fn verify_vault_open(
             keeper,
             taker,
             holder.args.delegate_authority,
-            match terms {
-                VaultOpenTerms::Physical(terms) => {
-                    holder.open_position_as_holder(keeper, taker, &terms)?
-                }
-                VaultOpenTerms::Spread(terms) => {
-                    holder.open_spread_as_holder(keeper, taker, &terms)?
-                }
-            },
+            holder.open_position_as_holder(keeper, taker, &terms)?,
         ),
         VaultOpenIntent::Buy {
             keeper,
@@ -310,14 +291,7 @@ pub fn verify_vault_open(
             keeper,
             holder,
             writer.args.delegate_authority,
-            match terms {
-                VaultOpenTerms::Physical(terms) => {
-                    writer.open_position_for_wallet_holder(keeper, holder, &terms)?
-                }
-                VaultOpenTerms::Spread(terms) => {
-                    writer.open_spread_for_wallet_holder(keeper, holder, &terms)?
-                }
-            },
+            writer.open_position_for_wallet_holder(keeper, holder, &terms)?,
         ),
         VaultOpenIntent::Purchase {
             keeper,
@@ -329,14 +303,7 @@ pub fn verify_vault_open(
             keeper,
             holder.args.actor,
             maker_quote_signer,
-            match terms {
-                VaultOpenTerms::Physical(terms) => {
-                    holder.open_position_from_maker(keeper, maker_owner, &terms)?
-                }
-                VaultOpenTerms::Spread(terms) => {
-                    holder.open_spread_from_maker(keeper, maker_owner, &terms)?
-                }
-            },
+            holder.open_position_from_maker(keeper, maker_owner, &terms)?,
         ),
         VaultOpenIntent::PurchaseFromVault {
             keeper,
@@ -347,14 +314,7 @@ pub fn verify_vault_open(
             keeper,
             holder.args.actor,
             writer.args.delegate_authority,
-            match terms {
-                VaultOpenTerms::Physical(terms) => {
-                    holder.open_position_from_vault(keeper, writer, &terms)?
-                }
-                VaultOpenTerms::Spread(terms) => {
-                    holder.open_spread_from_vault(keeper, writer, &terms)?
-                }
-            },
+            holder.open_position_from_vault(keeper, writer, &terms)?,
         ),
     };
     if open.order_id != *to_sign.order_id.as_bytes() {
@@ -373,22 +333,8 @@ pub fn verify_vault_open(
         open.addresses.collateral_token_program,
     );
     let mut expected = served.compute_budget(bounds)?;
-    if let VaultOpenIntent::Fill {
-        holder,
-        taker,
-        terms,
-        ..
-    } = intent
-    {
-        let quote_mint = match terms {
-            VaultOpenTerms::Physical(terms) => terms.quote_mint,
-            VaultOpenTerms::Spread(terms) => terms.quote_mint,
-        };
-        let (quote_mint, quote_program) = if holder.args.main_mint == quote_mint {
-            (holder.args.main_mint, holder.args.main_token_program)
-        } else {
-            (holder.args.second_mint, holder.args.second_token_program)
-        };
+    let (quote_mint, quote_program) = quote_asset(intent);
+    if let VaultOpenIntent::Fill { taker, .. } = intent {
         expected.push(create_ata_idempotent(
             keeper,
             *taker,
@@ -397,6 +343,15 @@ pub fn verify_vault_open(
         ));
     }
     expected.push(collateral_ata);
+    if let Some(ata) = open.addresses.collar_quote_ata {
+        static_accounts.push(ata);
+        expected.push(create_ata_idempotent(
+            keeper,
+            open.addresses.position,
+            quote_mint,
+            quote_program,
+        ));
+    }
     expected.push(served.quote_signature(expected.len(), quote_signer, &open.order_id)?);
     expected.push(open.instruction);
     static_accounts.extend(expected.iter().map(|instruction| instruction.program_id));
@@ -409,6 +364,23 @@ pub fn verify_vault_open(
     );
     served.require_static_accounts(&static_accounts)?;
     served.matches(keeper, &expected)
+}
+
+/// The open's quote mint and token program; every vault of an open binds the market's mints.
+fn quote_asset(intent: &VaultOpenIntent<'_>) -> (Pubkey, Pubkey) {
+    let (vault, terms) = match intent {
+        VaultOpenIntent::Sale { writer, terms, .. }
+        | VaultOpenIntent::BetweenVaults { writer, terms, .. }
+        | VaultOpenIntent::Buy { writer, terms, .. } => (*writer, terms),
+        VaultOpenIntent::Fill { holder, terms, .. }
+        | VaultOpenIntent::Purchase { holder, terms, .. }
+        | VaultOpenIntent::PurchaseFromVault { holder, terms, .. } => (*holder, terms),
+    };
+    if vault.args.main_mint == terms.quote_mint {
+        (vault.args.main_mint, vault.args.main_token_program)
+    } else {
+        (vault.args.second_mint, vault.args.second_token_program)
+    }
 }
 
 /// Verifies a served vault swap against the operator's request and the quoted terms.
@@ -441,7 +413,9 @@ pub fn verify_vault_swap(
         (VaultSwapMode::Rebalance, VaultSwapDirection::SecondToMain) => VaultSwapKind::Rebalance {
             second_to_main: true,
         },
-        (VaultSwapMode::Recovery, VaultSwapDirection::SecondToMain) => VaultSwapKind::Recovery,
+        (VaultSwapMode::Recovery, VaultSwapDirection::SecondToMain) => VaultSwapKind::Recovery {
+            price_section: Vec::new(),
+        },
         (VaultSwapMode::Closing, VaultSwapDirection::SecondToMain) => VaultSwapKind::Closing,
         _ => {
             return Err(VaultIntentError::Terms(
@@ -527,7 +501,7 @@ pub fn verify_vault_swap(
     let mut kind = match quote.staging.step() {
         None => kind,
         Some(step) => {
-            let (Some(mint), Some(token_program)) = (swap.accounts.get(9), swap.accounts.get(10))
+            let (Some(mint), Some(token_program)) = (swap.accounts.get(7), swap.accounts.get(8))
             else {
                 return Err(VaultIntentError::Route(
                     "swap instruction is shorter than its fixed layout",
@@ -592,32 +566,44 @@ pub fn verify_vault_swap(
             "swap instruction is shorter than its fixed layout",
         ));
     };
-    let price_section = served_price_section(priced_legs, routes.shards, priced)?;
+    // Only a recovery, staged or not, reads prices.
+    let price_section = if request.mode == VaultSwapMode::Recovery {
+        served_price_section(priced_legs, routes.shards, priced)?
+    } else {
+        Vec::new()
+    };
     let mut hop_accounts = &priced[price_section.len()..];
     let mut recovery_tail_len = 0;
-    if request.mode == VaultSwapMode::Recovery
-        && let VaultSwapKind::Staging {
+    match kind {
+        VaultSwapKind::Recovery { .. } => {
+            kind = VaultSwapKind::Recovery {
+                price_section: price_section.clone(),
+            };
+        }
+        VaultSwapKind::Staging {
             step: VaultStagingStep::Stage,
             asset,
             generation,
             ..
-        } = kind
-    {
-        let tail = hop_accounts
-            .get(2..)
-            .ok_or(VaultIntentError::Route("recovery tail is truncated"))?;
-        let main_price_section = served_price_section(
-            [("main", a.main_price_route, routes.main)],
-            routes.shards,
-            tail,
-        )?;
-        recovery_tail_len = 2 + main_price_section.len();
-        hop_accounts = &hop_accounts[recovery_tail_len..];
-        kind = VaultSwapKind::RecoveryStage {
-            asset,
-            generation,
-            main_price_section,
-        };
+        } if request.mode == VaultSwapMode::Recovery => {
+            let tail = hop_accounts
+                .get(2..)
+                .ok_or(VaultIntentError::Route("recovery tail is truncated"))?;
+            let main_price_section = served_price_section(
+                [("main", a.main_price_route, routes.main)],
+                routes.shards,
+                tail,
+            )?;
+            recovery_tail_len = 2 + main_price_section.len();
+            hop_accounts = &hop_accounts[recovery_tail_len..];
+            kind = VaultSwapKind::RecoveryStage {
+                asset,
+                generation,
+                price_section: price_section.clone(),
+                main_price_section,
+            };
+        }
+        _ => {}
     }
     if hop_accounts.iter().any(|meta| meta.pubkey == payer) {
         return Err(VaultIntentError::Route("route uses the fee payer"));
@@ -633,9 +619,8 @@ pub fn verify_vault_swap(
         ));
     }
     let plan = VaultSwapPlan {
-        price_section,
         amount_in,
-        minimum_out,
+        minimum_out: NonZeroU64::new(minimum_out),
         valid_until,
         hops: served_hops(swap.data[header - 1], hop_data, hop_accounts)?,
     };
@@ -659,7 +644,7 @@ pub fn verify_vault_swap(
         .iter()
         .filter(|meta| !mint(&meta.pubkey))
         .collect();
-    let mut position = fixed + plan.price_section.len();
+    let mut position = fixed + price_section.len();
     pinned.extend(&instruction.accounts[position..position + recovery_tail_len]);
     position += recovery_tail_len;
     for hop in &plan.hops {

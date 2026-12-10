@@ -15,6 +15,7 @@ pub mod nonce;
 pub mod orders;
 pub mod quote;
 pub mod signing;
+pub mod terms;
 pub mod types;
 pub mod wire;
 pub mod ws;
@@ -28,14 +29,18 @@ pub const WS_PROTOCOL_VERSION: &str = "1.0.0";
 pub const ACTA_PROGRAM_ID: [u8; 32] =
     solana_pubkey::pubkey!("33Ezs5eoa16QyPW8wifnyz2nCyMEcq2crqkVBNjnTE8U").to_bytes();
 
-pub use quote::{QuoteBuildError, QuoteBuilder, RfqBinding};
+pub use quote::{QuoteBuildError, QuoteBuilder, QuoteWindow, RfqBinding, TokenDecimals};
+pub use terms::{
+    CashLegs, CashShapes, Fee, FeeRates, InvalidFeeRates, InvalidShapeSet, Leg, LegKind, Lock,
+    PositionType, PriceBounds, Rounding, Scale, Settlement, ShapeSet, SignedPrice, Terms,
+    TermsError,
+};
 
 pub use types::PRICE_SCALE;
 pub use types::QuoteExpiry;
 pub use types::ids::{
-    Balance, ChainId, ChainPositionType, ChainPositionTypeParseError, ChainTerms, Decimals,
-    DurationSeconds, MarketId, Nonce, OptionTerms, OrderId, OrderVersion, PositionRevision,
-    PositionType, Price, Quantity, QuoteCount, RfqVersion, Slot, Strike, TakerSide, TimeoutSeconds,
+    Balance, Decimals, DurationSeconds, MarketId, Nonce, OrderId, OrderVersion, PositionRevision,
+    Price, Quantity, QuoteCount, RfqVersion, SignedAtoms, Slot, Strike, TakerSide, TimeoutSeconds,
     TradeCount, UserId, Volume,
 };
 pub use types::invite::{
@@ -47,7 +52,6 @@ pub use types::vault::{
     VaultSwapMode,
 };
 pub use types::{Address32, AddressError};
-pub use types::{PhysicalPremium, physical_premium, total_premium_quote_atoms};
 
 #[cfg(feature = "chain")]
 pub mod chain;
@@ -69,14 +73,18 @@ pub use ws::maker::{
 pub use ws::managed::ManagedWsTestPeer;
 #[cfg(feature = "ws-client")]
 pub use ws::managed::{
-    GapPolicy, MakerWsEndpoint, ManagedInbound, ManagedMessageReceiver, ManagedReceiveError,
-    ManagedWsConfig, ManagedWsConfigError, ManagedWsError, ManagedWsEvent, ManagedWsHandle,
-    ManagedWsState, ManagedWsTerminationReason, OutboundMessageError, SendAwaitError, SendTicket,
-    WaitUntilReadyError, normalize_maker_data_ws_url, normalize_maker_ws_url,
-    normalize_maker_ws_url_for_endpoint, spawn_managed_ws,
+    BindRfqError, GapPolicy, MakerWsEndpoint, ManagedInbound, ManagedMessageReceiver,
+    ManagedReceiveError, ManagedWsConfig, ManagedWsConfigError, ManagedWsError, ManagedWsEvent,
+    ManagedWsHandle, ManagedWsState, ManagedWsTerminationReason, OutboundMessageError,
+    SendAwaitError, SendTicket, WaitUntilReadyError, normalize_maker_data_ws_url,
+    normalize_maker_ws_url, normalize_maker_ws_url_for_endpoint, spawn_managed_ws,
 };
-pub use ws::market_decimals::{MarketDecimals, TokenDecimals};
 pub use ws::types::{ClientMessage, ServerMessage};
+#[cfg(all(feature = "vault", feature = "chain-rpc"))]
+pub use ws::vault::{
+    CapitalCycle, CapitalCycleError, SignedTrade, TradeDesk, TradeError, TradeOutcome, TradeStage,
+    VaultTrade,
+};
 #[cfg(all(feature = "vault", feature = "http"))]
 pub use ws::vault::{FleetListing, VaultFleet, VaultFleetConfig};
 #[cfg(feature = "vault")]
@@ -84,14 +92,12 @@ pub use ws::vault::{
     SendGate, Ungated, VaultClientError, VaultOperatorClient, VaultOperatorConfig, VaultProjection,
     VaultProjectionReceiver, VaultRequestError, VaultTxError,
 };
-#[cfg(all(feature = "vault", feature = "chain-rpc"))]
-pub use ws::vault::{SignedTrade, TradeDesk, TradeError, TradeOutcome, TradeStage, VaultTrade};
 
 pub use nonce::{AtomicNonceGenerator, NonceError, NonceGenerator};
 pub use orders::{
     BytesSigner, ORDER_DOMAIN_TAG, ORDER_ID_LEN, ORDER_PREIMAGE_LEN, OrderError, OrderPreimageArgs,
-    SignerLike, build_order_preimage, compute_order_id, hash_order_preimage, order_id_hex,
-    order_preimage_hex, sign_order_id_base58, sign_order_id_bytes,
+    SOLANA_CHAIN_ID, STRUCTURE_ORDER_PREIMAGE_LEN, SignerLike, build_order_preimage,
+    compute_order_id, order_id_hex, order_preimage_hex, sign_order_id_base58, sign_order_id_bytes,
     sign_order_id_from_base58_keypair, sign_order_id_with_async_signer, sign_order_id_with_signer,
     sign_order_id_with_signer_base58, verify_order_id_signature_base58,
     verify_order_id_signature_bytes,
@@ -100,9 +106,5 @@ pub use signing::{AsyncSignerLike, SigningError, SigningFuture};
 pub use wire::{
     WireError, decode_base58_32, decode_base58_64, decode_hex_32, encode_base58, encode_hex,
 };
-
-pub mod spreads;
-
-pub use types::{InvalidProductSet, ProductSet};
 
 pub mod paging;

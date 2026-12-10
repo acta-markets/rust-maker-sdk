@@ -497,15 +497,11 @@ impl<'a, S: Signer> Curator<'a, S> {
         let router = Router {
             manager: &cfg.manager,
             account: &state,
-            main: &main,
-            second: &second,
-            staging: &staging,
             registry: &registry,
             market: &m,
             sy: &sy,
             core: &core,
             tables: &tables,
-            shard: cfg.shard,
             now: clock.now,
             valid_until: clock
                 .now

@@ -194,7 +194,7 @@ pub struct PriceRoute {
 }
 
 impl PriceRoute {
-    pub const LEN: usize = 696;
+    pub const LEN: usize = 952;
 
     /// [`Self::parse`] for an account that must be owned by `program_id`.
     pub fn from_account(
@@ -464,10 +464,10 @@ mod tests {
         let mut data = pt_route();
         data[688..696].copy_from_slice(&0x0102_0304_0506_0708u64.to_le_bytes());
         assert!(matches!(
-            PriceRoute::parse(&data[..688]),
+            PriceRoute::parse(&data[..696]),
             Err(VaultChainError::AccountLength {
-                expected: 696,
-                actual: 688
+                expected: 952,
+                actual: 696
             })
         ));
         let route = PriceRoute::parse(&data).unwrap();

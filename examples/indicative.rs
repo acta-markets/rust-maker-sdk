@@ -1,8 +1,8 @@
 //! Respond to indicative price requests from the server.
 //!
-//! The server sends `IndicativePricesRequest` only to makers subscribed to the RFQ channel of
-//! the requested side: `Rfqs` for taker sells, `TakerBuyRfqs` for taker buys. A request carries
-//! no size: prices are per underlying unit, and the server treats them as stale after 60 s.
+//! The server sends `IndicativePricesRequest` only to makers subscribed to the `Rfqs` channel
+//! with single physical options in their shapes. A request carries no size: prices are per
+//! underlying unit, and the server treats them as stale after 60 s.
 
 mod common;
 
@@ -44,11 +44,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ServerMessage::AuthSuccess(_) => {
                 client
                     .subscribe(SubscribeData {
-                        products: acta_maker_sdk::ProductSet::ALL,
+                        shapes: acta_maker_sdk::ShapeSet::ALL,
                         request_id: uuid::Uuid::new_v4(),
-                        channels: vec![WsChannel::Rfqs, WsChannel::TakerBuyRfqs],
-                        underlying_mints: vec![],
-                        quote_mints: vec![],
+                        channels: vec![WsChannel::Rfqs],
+                        underlying_mints: MintScope::All {},
+                        quote_mints: MintScope::All {},
                     })
                     .await?;
             }
@@ -66,7 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .indicative_prices_response(IndicativePricesResponseMessage {
                         request_id: req.request_id,
                         market_pda: MarketId::new(req.market_descriptor.market_pda),
-                        position_type: req.position_type,
+                        kind: req.kind,
                         side: req.side,
                         prices,
                     })

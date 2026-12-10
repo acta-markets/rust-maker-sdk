@@ -1,6 +1,6 @@
 [package]
 name = "acta-maker-sdk"
-version = "0.14.0"
+version = "0.15.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -55,7 +55,6 @@ reqwest-rpc = { package = "reqwest", version = "0.12", optional = true, default-
 solana-account = { version = "3", optional = true }
 solana-hash = { version = "3", optional = true }
 solana-instruction = { version = "3", optional = true }
-solana-keypair = { version = "3", optional = true }
 solana-message = { version = "3", optional = true }
 solana-sdk-ids = { version = "3", optional = true }
 solana-signature = { version = "3", optional = true }
@@ -73,7 +72,6 @@ chain = [
   "dep:solana-account",
   "dep:solana-hash",
   "dep:solana-instruction",
-  "dep:solana-keypair",
   "dep:solana-message",
   "dep:solana-sdk-ids",
   "dep:solana-signature",
@@ -109,7 +107,7 @@ name = "indicative"
 required-features = ["ws-client"]
 
 [[example]]
-name = "spread_quote"
+name = "package_quote"
 required-features = ["ws-client", "http"]
 
 [[example]]
@@ -130,6 +128,10 @@ required-features = ["ws-client"]
 
 [[example]]
 name = "vault_operator"
+required-features = ["vault", "http", "chain-rpc"]
+
+[[example]]
+name = "vault_accumulator_quote"
 required-features = ["vault", "http"]
 
 [[example]]
@@ -142,6 +144,7 @@ required-features = ["chain-rpc", "vault", "http"]
 
 [dev-dependencies]
 base64 = "0.22"
+solana-keypair = "3"
 solana-transaction = { version = "3", features = ["verify"] }
 async-trait = "0.1"
 proptest = "1"

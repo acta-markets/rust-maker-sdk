@@ -67,6 +67,11 @@ pub enum CapError {
         required: Balance,
     },
 
+    /// Before quoting: the maker has nothing spendable in the RFQ's quote mint.
+    #[strum(serialize = "maker_balance_empty")]
+    #[error("Maker has no spendable {mint} balance")]
+    MakerBalanceEmpty { mint: crate::Address32 },
+
     #[strum(serialize = "quote_notional_cap_exceeded")]
     #[error("Quote notional cap exceeded for {quote_mint} ({current}/{limit})")]
     QuoteNotionalCapExceeded {

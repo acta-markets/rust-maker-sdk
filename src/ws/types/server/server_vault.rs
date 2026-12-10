@@ -77,12 +77,16 @@ pub enum SwapExecutionState {
     Finalized {
         signature: String,
         slot: u64,
-        amounts: SwapAmounts,
+        /// `null` until projected; `HttpClient::vault_swaps` will carry it.
+        #[serde(deserialize_with = "crate::ws::types::common::deserialize_required_nullable")]
+        amounts: Option<SwapAmounts>,
     },
-    /// The keeper gave up; `reason` is its last error.
+    /// The keeper gave up.
     Failed {
-        reason: String,
-        transaction: SwapTransaction,
+        reason: crate::types::SwapFailure,
+        /// `null` when the swap never reached the chain.
+        #[serde(deserialize_with = "crate::ws::types::common::deserialize_required_nullable")]
+        transaction_signature: Option<String>,
     },
     /// Never landed before the quote's `valid_until`.
     Expired,
@@ -93,24 +97,11 @@ pub enum SwapExecutionState {
 /// What the swap moved, from its projected chain event.
 #[serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum SwapAmounts {
-    Projected {
-        #[serde_as(as = "serde_with::DisplayFromStr")]
-        amount_in: u64,
-        #[serde_as(as = "serde_with::DisplayFromStr")]
-        amount_out: u64,
-    },
-    /// Not projected yet; `HttpClient::vault_swaps` will carry it.
-    NotProjected,
-}
-
-/// Whether the failed swap reached the chain; a sent one can be inspected by signature.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum SwapTransaction {
-    Sent { signature: String },
-    NotSent,
+pub struct SwapAmounts {
+    #[serde_as(as = "serde_with::DisplayFromStr")]
+    pub amount_in: u64,
+    #[serde_as(as = "serde_with::DisplayFromStr")]
+    pub amount_out: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

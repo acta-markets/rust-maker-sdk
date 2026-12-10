@@ -10,11 +10,13 @@ use super::{
     *,
 };
 use crate::chain::ix::ASSOCIATED_TOKEN_PROGRAM_ID;
+use crate::terms::PositionType;
 use crate::types::{VaultLeg, VaultStagingStep};
 use solana_hash::Hash;
-use solana_instruction::{AccountMeta, Instruction};
+use solana_instruction::Instruction;
 use solana_message::{AddressLookupTableAccount, VersionedMessage, v0};
 use solana_pubkey::Pubkey;
+use std::num::NonZeroU64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
@@ -111,15 +113,11 @@ impl TxParts {
 pub struct Router<'a> {
     pub manager: &'a VaultManager,
     pub account: &'a VaultAccount,
-    pub main: &'a PriceRoute,
-    pub second: &'a PriceRoute,
-    pub staging: &'a PriceRoute,
     pub registry: &'a SwapVenues,
     pub market: &'a Market,
     pub sy: &'a GenericSy,
     pub core: &'a CoreVault,
     pub tables: &'a [AddressLookupTableAccount],
-    pub shard: u16,
     pub now: u64,
     pub valid_until: u64,
     pub base_program: Pubkey,
@@ -138,27 +136,6 @@ impl Router<'_> {
         VaultStagingAsset {
             mint: self.sy.base,
             token_program: self.base_program,
-        }
-    }
-    fn prices(&self, kind: VaultSwapKind) -> Result<Vec<AccountMeta>, VaultChainError> {
-        if let VaultSwapKind::Staging { leg, .. } = kind {
-            let route = if leg == VaultLeg::Main {
-                self.main
-            } else {
-                self.second
-            };
-            let mut accounts = route.accounts(
-                pda::price_route(&self.manager.args.program_id, &route.mint).0,
-                self.shard,
-            );
-            accounts.extend(self.staging.accounts(
-                pda::price_route(&self.manager.args.program_id, &self.staging.mint).0,
-                self.shard,
-            ));
-            Ok(accounts)
-        } else {
-            self.manager
-                .price_section(self.main, self.second, self.shard)
         }
     }
     fn parts(
@@ -188,9 +165,8 @@ impl Router<'_> {
         instructions.push(self.manager.swap(
             kind.clone(),
             &VaultSwapPlan {
-                price_section: self.prices(kind.clone())?,
                 amount_in: amount,
-                minimum_out: minimum,
+                minimum_out: NonZeroU64::new(minimum),
                 valid_until: self.valid_until,
                 hops,
             },
@@ -459,8 +435,9 @@ pub fn funding_needs(
         {
             continue;
         }
-        if position.terms.is_spread() {
-            return Err(invalid("vaults cannot hold spreads"));
+        // Cash structures and collars need no funding.
+        if position.terms.position_type().has_legs() {
+            continue;
         }
         let item = markets
             .iter()
@@ -473,14 +450,11 @@ pub fn funding_needs(
         if item.price == 0 {
             return Err(invalid("funding requires a nonzero price"));
         }
-        let put = matches!(
-            position.terms.position_type(),
-            crate::types::PositionType::CashSecuredPut
-        );
+        let put = position.terms.position_type() == PositionType::CashSecuredPut;
         let itm = if put {
-            item.price < position.terms.strike().value()
+            item.price < position.terms.strike()
         } else {
-            item.price > position.terms.strike().value()
+            item.price > position.terms.strike()
         };
         if !itm {
             continue;
@@ -490,13 +464,16 @@ pub fn funding_needs(
         } else {
             (
                 market.quote_mint,
-                crate::types::amounts::scaled_quote_amount(
-                    position.terms.strike().value(),
-                    position.quantity.value(),
-                    market.quote_decimals.value(),
-                    market.underlying_decimals.value(),
+                crate::terms::quote_atoms(
+                    u128::from(position.terms.strike()),
+                    crate::terms::Scale {
+                        quantity: position.quantity,
+                        quote_decimals: market.quote_decimals,
+                        underlying_decimals: market.underlying_decimals,
+                    },
+                    false,
                 )
-                .ok_or(invalid("funding amount overflow"))?,
+                .map_err(|_| invalid("funding amount overflow"))?,
             )
         };
         let total = if mint == vault.main_mint {

@@ -92,6 +92,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             OrderExecutionState::Confirmed { position_pda } => {
                 println!("rfq {}: filled, position {position_pda}", quote.rfq_id);
             }
+            OrderExecutionState::Distributed {
+                positions,
+                filled,
+                closed,
+            } => {
+                println!(
+                    "rfq {}: accumulator, {filled} filled across {} positions{}",
+                    quote.rfq_id,
+                    positions.len(),
+                    if closed { ", final" } else { "" }
+                );
+            }
+            OrderExecutionState::Failed { reason } => {
+                println!("rfq {}: failed ({reason})", quote.rfq_id);
+            }
             OrderExecutionState::Pending => println!("rfq {}: fill in flight", quote.rfq_id),
             OrderExecutionState::Expired => println!("rfq {}: not traded", quote.rfq_id),
             OrderExecutionState::Unknown => {
@@ -106,8 +121,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 request_id: Uuid::new_v4(),
                 market_pda: QueryFilter::All {},
                 underlying_mint: QueryFilter::All {},
-                status: vec![PositionStatus::Settled],
-                min_expiry_ts: TimeBound::Unbounded {},
+                status: QueryFilter::Only {
+                    value: vec![PositionStatus::Settled],
+                },
+                min_expiry_ts: None,
                 limit: 200,
                 cursor: Cursor::Start {},
             },
@@ -119,33 +136,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let PositionState::Settled { settlement } = &position.state else {
             continue;
         };
-        match settlement {
+        let (kind, settlement_price, received) = match settlement {
             PositionSettlement::Physical {
                 settlement_price,
-                is_otm,
-                holder,
-                writer,
-            } => println!(
-                "{}: physical at {settlement_price} (otm {is_otm}); holder got {} collateral and {} settlement atoms, writer {} and {}",
-                position.pda,
-                holder.collateral_atoms,
-                holder.settlement_atoms,
-                writer.collateral_atoms,
-                writer.settlement_atoms,
-            ),
-            PositionSettlement::NotExercised { settlement_price } => println!(
-                "{}: buyer did not deposit; collateral returned at {settlement_price}",
-                position.pda
-            ),
+                received,
+                ..
+            } => ("physical", settlement_price, received),
+            PositionSettlement::NotExercised {
+                settlement_price,
+                received,
+            } => ("not exercised", settlement_price, received),
             PositionSettlement::Cash {
                 settlement_price,
-                holder_payoff,
-                writer_return,
-            } => println!(
-                "{}: cash at {settlement_price}, holder {holder_payoff}, writer {writer_return}",
-                position.pda
-            ),
-        }
+                received,
+            } => ("cash", settlement_price, received),
+            PositionSettlement::Collar {
+                settlement_price,
+                received,
+                ..
+            } => ("collar", settlement_price, received),
+        };
+        println!(
+            "{}: {kind} at {settlement_price}; we received {} underlying and {} quote atoms",
+            position.pda, received.underlying, received.quote
+        );
     }
 
     data.close().await?;

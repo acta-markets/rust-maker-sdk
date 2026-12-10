@@ -3,9 +3,7 @@ use crate::chain::ix::{TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID};
 use crate::chain::{
     MarketInfo, PositionInfo, PositionStatus, build_settle_position_ix, settle_position_sequence,
 };
-use crate::{
-    Decimals, OptionTerms, OrderId, Quantity, Strike, TakerSide, VaultDelegatePermissions,
-};
+use crate::{Decimals, OrderId, Quantity, VaultDelegatePermissions};
 use serde_json::{Value, json};
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
@@ -88,11 +86,10 @@ fn ts_owner_maker_golden() {
             check(&format!("close_sequence/{i}"), ix);
         }
         check(
-            "rotate",
-            m.rotate_delegate(key(3), VaultDelegatePermissions::from_bits(3), 1000)
+            "set_delegate",
+            m.set_delegate(key(3), VaultDelegatePermissions::from_bits(3))
                 .unwrap(),
         );
-        check("disable", m.disable_delegate());
         for (name, update) in [
             ("capLimit", VaultGovernanceUpdate::CapLimit(123)),
             (
@@ -109,14 +106,6 @@ fn ts_owner_maker_golden() {
             (
                 "capabilities",
                 VaultGovernanceUpdate::Capabilities { value: 3, mask: 7 },
-            ),
-            (
-                "policy",
-                VaultGovernanceUpdate::Policy(VaultPolicyUpdate {
-                    max_open_positions: 10,
-                    max_rebalance_drift_bps: 100,
-                    min_main_liquidity_bps: 500,
-                }),
             ),
             (
                 "governanceAuthority",
@@ -189,8 +178,9 @@ fn ts_owner_maker_golden() {
 }
 fn settlement(put: bool, vault: bool) -> (PositionInfo, MarketInfo) {
     let market = MarketInfo {
+        seeds: crate::chain::MarketSeeds::Expiry,
         expiry_ts: 100,
-        is_put: put,
+        position_types: 0b1111,
         is_finalized: true,
         settlement_price: 100,
         underlying_mint: key(6),
@@ -201,23 +191,15 @@ fn settlement(put: bool, vault: bool) -> (PositionInfo, MarketInfo) {
         quote_decimals: Decimals::new(6),
     };
     let position = PositionInfo {
-        terms: if put {
-            OptionTerms::CashSecuredPut {
-                strike: Strike::new(100),
-            }
-        } else {
-            OptionTerms::CoveredCall {
-                strike: Strike::new(100),
-            }
-        },
-        side: TakerSide::Sell,
+        terms: crate::terms::ChainTerms::physical(put, 100),
+        taker_is_holder: false,
         flags: u8::from(vault),
         flags2: 0,
         flags3: 0,
         status: PositionStatus::Open,
         writer: key(2),
         holder: key(1),
-        market_pda: crate::quote::market_pda(&key(9), &key(6), &key(5), 100, put),
+        market_pda: crate::quote::market_pda(&key(9), &key(6), &key(5), 100),
         quantity: Quantity::new(1),
         order_id: OrderId::new([8; 32]),
     };
@@ -244,7 +226,7 @@ fn settlement_rejects_wrong_owner_market_and_lifecycle() {
 fn a_vault_written_buy_settles_its_collateral_back_unless_exercised() {
     use crate::chain::ix::derive_associated_token_address as ata;
     let (mut p, mut m) = settlement(false, true);
-    p.side = TakerSide::Buy;
+    p.taker_is_holder = true;
     p.flags = 1 | 4;
     m.settlement_price = 150;
     let collateral = (key(6), TOKEN_PROGRAM_ID);
@@ -713,8 +695,9 @@ mod rpc {
         data[128..160].copy_from_slice(p.order_id.as_bytes());
         let mut market_data = vec![0; 416];
         market_data[0] = 4;
-        market_data[1] = 1;
+        market_data[1] = 2;
         market_data[5] = 2;
+        market_data[6] = 0b1111;
         market_data[8..16].copy_from_slice(&100u64.to_le_bytes());
         market_data[16..24].copy_from_slice(&100u64.to_le_bytes());
         for (offset, key) in [
@@ -741,4 +724,74 @@ mod rpc {
             settle_position_sequence(key(9), key(1), &p, &market).unwrap()
         );
     }
+}
+#[test]
+fn a_vault_liquidates_a_foreign_itm_option_from_and_into_its_own_atas() {
+    use crate::chain::ix::{derive_associated_token_address as ata, position_pda};
+    let m = manager(false);
+    let vault = m.addresses.vault;
+    let (main, second) = (m.addresses.vault_main_ata, m.addresses.vault_second_ata);
+    let (mut p, mut market) = settlement(false, false);
+    market.quote_token_program_id = TOKEN_PROGRAM_ID;
+    market.settlement_price = 101;
+    let position = position_pda(&key(9), &[8; 32]);
+    let accounts = |p: &PositionInfo, funding, collateral, settlement_mint, collateral_mint| {
+        vec![
+            AccountMeta::new(key(1), true),
+            AccountMeta::new(position, false),
+            AccountMeta::new(p.market_pda, false),
+            AccountMeta::new(ata(&position, &collateral_mint, &TOKEN_PROGRAM_ID), false),
+            AccountMeta::new(funding, false),
+            AccountMeta::new(ata(&p.writer, &settlement_mint, &TOKEN_PROGRAM_ID), false),
+            AccountMeta::new(collateral, false),
+            AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
+            AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
+        ]
+    };
+    let tail = [AccountMeta::new_readonly(vault, false)];
+    let call = m.liquidate_position(&p, &market).unwrap();
+    assert_eq!(call.data, [87]);
+    assert_eq!(
+        call.accounts,
+        [accounts(&p, second, main, key(5), key(6)), tail.to_vec()].concat()
+    );
+
+    // A put pays in the underlying and takes the quote; a vault holder adds its own tail.
+    let (mut put, mut put_market) = settlement(true, false);
+    put_market.quote_token_program_id = TOKEN_PROGRAM_ID;
+    put_market.settlement_price = 99;
+    put.flags = 2;
+    let built = m.liquidate_position(&put, &put_market).unwrap();
+    let held_tail = [
+        AccountMeta::new_readonly(key(6), false),
+        AccountMeta::new_readonly(key(5), false),
+        AccountMeta::new(put.holder, false),
+    ];
+    assert_eq!(
+        built.accounts,
+        [
+            accounts(&put, main, second, key(6), key(5)),
+            held_tail.to_vec(),
+            tail.to_vec()
+        ]
+        .concat()
+    );
+
+    let refused = |p: &PositionInfo, market: &MarketInfo| m.liquidate_position(p, market).is_err();
+    p.holder = vault;
+    assert!(refused(&p, &market));
+    p.holder = key(1);
+    p.status = PositionStatus::Funded;
+    assert!(refused(&p, &market));
+    p.status = PositionStatus::Open;
+    p.taker_is_holder = true;
+    assert!(refused(&p, &market));
+    p.taker_is_holder = false;
+    market.settlement_price = 100;
+    assert!(refused(&p, &market));
+    market.settlement_price = 101;
+    market.quote_token_program_id = TOKEN_2022_PROGRAM_ID;
+    assert!(refused(&p, &market));
+    market.quote_token_program_id = TOKEN_PROGRAM_ID;
+    assert!(!refused(&p, &market));
 }

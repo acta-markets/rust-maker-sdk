@@ -37,21 +37,13 @@
       "last_hwm_update_at": 40,
       "last_hwm_reset_at": 41,
       "last_settlement_at": 42,
-      "capacity": {
-        "type": "limited",
-        "cap_limit": "1000",
-        "remaining": "860"
-      },
+      "cap_limit": "1000",
       "capital_fallback_delay_seconds": 43200,
       "next_capital_step": {
         "type": "none"
       },
-      "deposit_window": {
-        "type": "set",
-        "set_at": 1700000000
-      },
+      "deposit_window_set_at": 1700000000,
       "balances": {
-        "type": "observed",
         "main": "900",
         "second": "80",
         "live_share_supply": "80",
@@ -60,7 +52,6 @@
         "slot": 1000
       },
       "staging": {
-        "type": "staged",
         "mint": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
         "from_leg": "second",
         "amount": "70",
@@ -68,11 +59,6 @@
         "generation": 2
       },
       "staged_generation": 2,
-      "policy": {
-        "max_open_positions": 12,
-        "max_rebalance_drift_bps": 100,
-        "min_main_liquidity_bps": 500
-      },
       "projection": {
         "version": 10,
         "slot": 11,
@@ -81,7 +67,6 @@
         "event_index": 12
       },
       "tvl_usd": {
-        "type": "priced",
         "value_1e9": "18000",
         "price_published_at": 1702600050
       },
@@ -90,43 +75,28 @@
         "created_at": 1700000000,
         "computed_at": 1702600060,
         "generation": {
-          "type": "covered",
-          "started": {
-            "type": "at",
-            "at": 1700000100
-          },
+          "started_at": 1700000100,
           "premium": [
             {
               "quote_mint": "6URwbPipuA4MJLG7LCRRZuWnms3JZ9cRG3z9indXWz8G",
               "cycle": {
                 "received": "5",
-                "paid": {
-                  "type": "available",
-                  "atoms": "0"
-                }
+                "paid": "0"
               },
               "generation": {
                 "received": "50",
-                "paid": {
-                  "type": "available",
-                  "atoms": "7"
-                }
+                "paid": "7"
               }
             },
             {
               "quote_mint": "6YMEjhBqVTMaSRWcmVkLrnHZ22FWEDJEpTeonAg8GKSy",
               "cycle": {
                 "received": "0",
-                "paid": {
-                  "type": "available",
-                  "atoms": "0"
-                }
+                "paid": "0"
               },
               "generation": {
                 "received": "1",
-                "paid": {
-                  "type": "unavailable"
-                }
+                "paid": "2"
               }
             }
           ],
@@ -138,50 +108,29 @@
           "depositors": 11,
           "performance": {
             "returns": {
-              "7d": {
-                "type": "insufficient_history"
-              },
+              "7d": null,
               "30d": {
-                "type": "available",
                 "return_pct": 1.5,
                 "window_start_at": 1700000100,
                 "window_end_at": 1702600000
               },
-              "90d": {
-                "type": "insufficient_history"
-              },
+              "90d": null,
               "all": {
-                "type": "available",
                 "return_pct": 2.0,
                 "window_start_at": 1700000100,
                 "window_end_at": 1702600000
               }
             },
-            "apy_30d": {
-              "type": "available",
-              "value": 19.9
-            },
-            "apy_90d": {
-              "type": "insufficient_history"
-            },
-            "max_drawdown_pct": {
-              "type": "available",
-              "value": 0.5
-            },
-            "worst_cycle_return_pct": {
-              "type": "available",
-              "value": -0.25
-            },
-            "losing_cycles": {
-              "type": "available",
-              "value": 1
-            },
+            "apy_30d": 19.9,
+            "apy_90d": null,
+            "max_drawdown_pct": 0.5,
+            "worst_cycle_return_pct": -0.25,
+            "losing_cycles": 1,
             "cycles_completed": 4
           }
         }
       },
       "metadata": {
-        "type": "set",
         "name": "SOL vault",
         "curator": "Acta",
         "strategy": "Weekly covered calls",
@@ -189,9 +138,7 @@
         "website": "https://acta.markets",
         "twitter": "acta_markets",
         "logo_url": null,
-        "listing": {
-          "type": "unlisted"
-        }
+        "featured": null
       }
     },
     {
@@ -211,7 +158,7 @@
       "phase": "idle",
       "safety": "normal",
       "capabilities": 5,
-      "active_expiry_ts": 0,
+      "active_expiry_ts": null,
       "open_positions": 0,
       "total_shares": "100",
       "share_price": "1100000000",
@@ -230,28 +177,15 @@
       "last_hwm_update_at": 40,
       "last_hwm_reset_at": 41,
       "last_settlement_at": 42,
-      "capacity": {
-        "type": "unlimited"
-      },
+      "cap_limit": "0",
       "capital_fallback_delay_seconds": 43200,
       "next_capital_step": {
         "type": "none"
       },
-      "deposit_window": {
-        "type": "unset"
-      },
-      "balances": {
-        "type": "unobserved"
-      },
-      "staging": {
-        "type": "none"
-      },
+      "deposit_window_set_at": null,
+      "balances": null,
+      "staging": null,
       "staged_generation": 2,
-      "policy": {
-        "max_open_positions": 12,
-        "max_rebalance_drift_bps": 100,
-        "min_main_liquidity_bps": 500
-      },
       "projection": {
         "version": 10,
         "slot": 11,
@@ -259,20 +193,14 @@
         "signature": "signature",
         "event_index": 12
       },
-      "tvl_usd": {
-        "type": "unpriced"
-      },
+      "tvl_usd": null,
       "stats": {
         "type": "current",
         "created_at": 1700000000,
         "computed_at": 1702600060,
-        "generation": {
-          "type": "none"
-        }
+        "generation": null
       },
-      "metadata": {
-        "type": "none"
-      }
+      "metadata": null
     }
   ]
 }

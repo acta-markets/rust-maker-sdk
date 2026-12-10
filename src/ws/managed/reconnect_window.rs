@@ -47,10 +47,10 @@ pub(super) async fn wait_reconnect_window(
             maybe_cmd = cmd_rx.recv() => {
                 match maybe_cmd {
                     Some(ManagedCommand::Send { tx, .. }) => {
-                        let _ = tx.send(Err(ManagedWsError::Disconnected));
+                        let _ = tx.send(Err(ManagedWsError::NotSent));
                     }
                     Some(ManagedCommand::SendAwait { tx, .. }) => {
-                        let _ = tx.send(Err(SendAwaitError::Disconnected));
+                        let _ = tx.send(Err(SendAwaitError::NotSent));
                     }
                     None => return true,
                 }

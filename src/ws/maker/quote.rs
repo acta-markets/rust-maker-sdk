@@ -35,6 +35,17 @@ impl MakerQuoteClient {
         })
     }
 
+    /// See [`ManagedWsHandle::bind_rfq`].
+    ///
+    /// # Errors
+    /// See [`crate::BindRfqError`].
+    pub async fn bind_rfq(
+        &self,
+        rfq: &crate::ws::types::RfqBroadcastMessage,
+    ) -> Result<crate::RfqBinding, crate::BindRfqError> {
+        self.inner.bind_rfq(rfq).await
+    }
+
     /// Send only in `connection_epoch`, the epoch whose recovery the strategy
     /// applied; a reconnect in between rejects the quote with `NotReady`.
     /// Success confirms only the socket write. Subscribe before sending and feed

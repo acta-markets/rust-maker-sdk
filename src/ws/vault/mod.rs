@@ -1,3 +1,5 @@
+#[cfg(feature = "chain-rpc")]
+mod capital;
 mod client;
 mod config;
 #[cfg(feature = "http")]
@@ -8,6 +10,8 @@ mod projection;
 mod trade;
 mod tx;
 
+#[cfg(feature = "chain-rpc")]
+pub use capital::{CapitalCycle, CapitalCycleError};
 pub use client::{VaultClientError, VaultOperatorClient, VaultRequestError};
 pub use config::VaultOperatorConfig;
 #[cfg(feature = "http")]

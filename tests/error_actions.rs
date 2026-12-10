@@ -9,6 +9,16 @@ fn error_actions_match_the_server_catalog() {
         let action: ErrorAction = serde_json::from_value(action.clone()).unwrap();
         assert_eq!(code.action(), action, "{code:?}");
     }
+    let mut served: Vec<&str> = catalog["codes"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut known = <WsErrorCode as strum::VariantNames>::VARIANTS.to_vec();
+    served.sort_unstable();
+    known.sort_unstable();
+    assert_eq!(known, served);
     for entry in catalog["typed"].as_array().unwrap() {
         let error: ServerError = serde_json::from_value(entry["error"].clone()).unwrap();
         let action: ErrorAction = serde_json::from_value(entry["action"].clone()).unwrap();

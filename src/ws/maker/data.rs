@@ -165,9 +165,11 @@ impl PagedRequest for GetTokenMarketsInfoMessage {
                 .find(|m| m.market_pda == market.market_pda)
             {
                 for indicative in market.indicatives {
-                    if let Some(current) = existing.indicatives.iter_mut().find(|i| {
-                        i.position_type == indicative.position_type && i.side == indicative.side
-                    }) {
+                    if let Some(current) = existing
+                        .indicatives
+                        .iter_mut()
+                        .find(|i| i.kind == indicative.kind && i.side == indicative.side)
+                    {
                         current.strikes.extend(indicative.strikes);
                     } else {
                         existing.indicatives.push(indicative);
@@ -637,10 +639,10 @@ mod tests {
                 "next_cursor": next, "request_id": "00000000-0000-0000-0000-000000000000",
                 "underlying_symbol": "SOL", "underlying_decimals": 9, "quote_symbol": "USDC", "quote_decimals": 6,
                 "size_rule": { "min_size": "1", "max_size": "10", "step": "1" }, "reference_price": "1", "session": { "type": "continuous" },
-                "markets": [{ "products": ["covered_call"], "market_pda": "11111111111111111111111111111111",
-                    "expiry_ts": 10, "is_put": false,
-                    "indicatives": [{ "position_type": "covered_call", "side": side, "freshness": { "type": "no_data" },
-                        "strikes": [{ "strike": strike.to_string(), "price": { "type": "quoted", "price": (strike + 100).to_string() } }] }] }]
+                "markets": [{ "shapes": {"physical_single": true, "collar": true, "cash": {"type": "legs", "min_legs": 1, "max_legs": 4, "max_ratio": 4}}, "market_pda": "11111111111111111111111111111111",
+                    "expiry_ts": 10,
+                    "indicatives": [{ "kind": "call", "side": side, "freshness": { "type": "no_data" },
+                        "strikes": [{ "strike": strike.to_string(), "price": (strike + 100).to_string() }] }] }]
             }))
             .unwrap()
         };
@@ -764,21 +766,55 @@ mod tests {
     }
 
     fn owner_pushes() -> Vec<ServerMessage> {
-        let caps = serde_json::json!({"positions": {"current": 1, "limit": 10}, "notional": [], "balances": [], "quote_liabilities": []});
+        let caps = serde_json::json!({"positions": {"used": 1, "max": 10}, "notional": [], "balances": [], "quote_liabilities": []});
         [
         serde_json::json!({"type": "MakerCapsUpdated", "data": {"caps_snapshot": caps, "reason": "lifecycle"}}),
         serde_json::json!({"type": "PositionUpdated", "data": {
             "position": {"revision": {"slot": 1, "transaction_index": 0, "instruction_index": 0}, "pda": "2PEfSGdYo17syw6vewKJceXbKHV481KWjXbo1x6g9E9D", "market_pda": "11111111111111111111111111111111", "underlying_mint": "opdhLMLuFCTUEq3YCwdtgqfuhtMqdkHBsJf6YrHfUFF", "underlying_symbol": "UNDER", "quote_mint": "Aa8SVbHR7yKKA6Zq2M2Yw9jGvNsZkMD6QKwCCCR7vgeA", "quote_symbol": "QUOTE",
-                "terms": {"type": "covered_call", "strike": "1"}, "side": "sell", "state": "open", "quantity": "2",
-                "price": "3", "total_premium": "6", "created_at": 1, "expiry_ts": 2,
+                "side": {"terms": {"settlement": "physical", "legs": [{"kind": "call", "strike": "1", "ratio": -1}]}, "premium": "-3", "premium_atoms": "-6", "collateral": {"type": "underlying", "atoms": "2"}}, "state": {"type": "open"}, "quantity": "2",
+                "created_at": 1, "expiry_ts": 2,
                 "underlying_decimals": 9, "quote_decimals": 6,
-                "underlying_price": {"type": "available", "price": "150", "published_at": 1}},
+                "underlying_price": {"price": "150", "published_at": 1}},
             "update_type": "created"
         }}),
         serde_json::json!({"type": "TradeExecuted", "data": {"trade": {
-            "id": "00000000-0000-0000-0000-000000000001", "market_pda": "11111111111111111111111111111111", "terms": {"type": "covered_call", "strike": "1"}, "side": "sell",
-            "quantity": "2", "price": "3", "taker_owner":"GKwe8PT8YLdJiztcH7TpVkf7GVHFtHu4tNW9x5woDp6T", "maker_pda": "7rJSLqoFCCqN39ztKiotFqaxwxEtycG4Fm8XzF4Bvx2M", "transaction_signature": "s", "executed_at": 1
+            "id": "00000000-0000-0000-0000-000000000001", "market_pda": "11111111111111111111111111111111", "terms": {"settlement": "physical", "legs": [{"kind": "call", "strike": "1", "ratio": -1}]},
+            "quantity": "2", "price": "-3", "taker_owner":"GKwe8PT8YLdJiztcH7TpVkf7GVHFtHu4tNW9x5woDp6T", "maker_pda": "7rJSLqoFCCqN39ztKiotFqaxwxEtycG4Fm8XzF4Bvx2M", "transaction_signature": "s", "executed_at": 1
         }}}),
     ].into_iter().map(|value| serde_json::from_value(value).unwrap()).collect()
+    }
+
+    #[test]
+    fn subscription_pages_append_only_mints_and_keep_all() {
+        let mint = |byte| crate::Address32::new([byte; 32]);
+        let page = |underlying, quote| SubscriptionsMessage {
+            next_cursor: None,
+            request_id: uuid::Uuid::nil(),
+            channels: vec![],
+            underlying_mints: underlying,
+            quote_mints: quote,
+        };
+        let mut all = page(
+            MintScope::Only {
+                mints: vec![mint(1)],
+            },
+            MintScope::All {},
+        );
+        GetSubscriptionsMessage::append(
+            &mut all,
+            page(
+                MintScope::Only {
+                    mints: vec![mint(2)],
+                },
+                MintScope::All {},
+            ),
+        );
+        assert_eq!(
+            all.underlying_mints,
+            MintScope::Only {
+                mints: vec![mint(1), mint(2)]
+            }
+        );
+        assert_eq!(all.quote_mints, MintScope::All {});
     }
 }

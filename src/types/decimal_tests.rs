@@ -2,6 +2,7 @@ use std::str::FromStr;
 
 use rust_decimal::Decimal;
 
+use crate::terms::{Rounding, SignedPrice};
 use crate::types::{Decimals, Price, Quantity, Strike};
 
 fn d(value: &str) -> Decimal {
@@ -53,4 +54,32 @@ fn quantity_converts_with_mint_decimals() {
         Quantity::from_decimal_floor(d("0"), Decimals::new(29)),
         None
     );
+}
+
+#[test]
+fn signed_price_rounds_toward_the_asked_side() {
+    let at = |text, rounding| SignedPrice::from_decimal(d(text), rounding);
+    assert_eq!(
+        at("1.0000000001", Rounding::Floor),
+        Some(SignedPrice(1_000_000_000))
+    );
+    assert_eq!(
+        at("1.0000000001", Rounding::Ceil),
+        Some(SignedPrice(1_000_000_001))
+    );
+    assert_eq!(
+        at("-1.0000000001", Rounding::Floor),
+        Some(SignedPrice(-1_000_000_001))
+    );
+    assert_eq!(
+        at("-1.0000000001", Rounding::Ceil),
+        Some(SignedPrice(-1_000_000_000))
+    );
+    assert_eq!(at("-0.5", Rounding::Floor), Some(SignedPrice(-500_000_000)));
+    assert_eq!(at("9223372036.854775808", Rounding::Floor), None);
+    assert_eq!(
+        at("-9223372036.854775808", Rounding::Floor),
+        Some(SignedPrice(i64::MIN))
+    );
+    assert_eq!(SignedPrice(-1).to_decimal(), d("-0.000000001"));
 }

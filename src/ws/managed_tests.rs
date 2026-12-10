@@ -7,8 +7,8 @@ use super::{
     normalize_maker_ws_url, normalize_maker_ws_url_for_endpoint, spawn_managed_ws,
     tracker::AwaitTracker, transition_state,
 };
-use crate::types::ids::{MarketId, Nonce, OrderId, Price, Quantity, Strike, TimeoutSeconds};
-use crate::types::{OptionTerms, RfqCloseReason, TakerSide};
+use crate::types::ids::{MarketId, Nonce, OrderId, Quantity, TimeoutSeconds};
+use crate::types::{RfqCloseReason, TakerSide};
 use crate::ws::types::common::WsChannel;
 use crate::ws::types::{
     AcceptQuoteMessage, AuthRequestData, AuthSuccessData, BatchQuotesMessage, CancelQuoteData,
@@ -190,11 +190,11 @@ fn auth_pubkey_is_the_owner_not_the_signer_key() {
 #[test]
 fn data_endpoint_rejects_initial_subscription_in_any_builder_order() {
     let subscribe = || SubscribeData {
-        products: crate::ProductSet::ALL,
+        shapes: crate::ShapeSet::ALL,
         request_id: Uuid::new_v4(),
         channels: vec![WsChannel::Rfqs],
-        underlying_mints: vec![],
-        quote_mints: vec![],
+        underlying_mints: crate::ws::types::MintScope::All {},
+        quote_mints: crate::ws::types::MintScope::All {},
     };
 
     for config in [
@@ -274,11 +274,13 @@ fn config_rejects_values_above_server_limits() {
 #[test]
 fn config_rejects_oversized_initial_subscription() {
     let mut config = managed_config().with_initial_subscribe(SubscribeData {
-        products: crate::ProductSet::ALL,
+        shapes: crate::ShapeSet::ALL,
         request_id: Uuid::new_v4(),
         channels: vec![WsChannel::Rfqs],
-        underlying_mints: vec![crate::Address32::new([45; 32])],
-        quote_mints: vec![],
+        underlying_mints: crate::ws::types::MintScope::Only {
+            mints: vec![crate::Address32::new([45; 32])],
+        },
+        quote_mints: crate::ws::types::MintScope::All {},
     });
     config.max_outbound_message_size = 128;
 
@@ -607,11 +609,11 @@ async fn close_interrupts_a_stalled_readiness_barrier() {
     });
 
     let mut config = managed_config().with_initial_subscribe(SubscribeData {
-        products: crate::ProductSet::ALL,
+        shapes: crate::ShapeSet::ALL,
         request_id: Uuid::new_v4(),
         channels: vec![WsChannel::Rfqs],
-        underlying_mints: vec![],
-        quote_mints: vec![],
+        underlying_mints: crate::ws::types::MintScope::All {},
+        quote_mints: crate::ws::types::MintScope::All {},
     });
     config.url = format!("ws://{address}");
     config.readiness_timeout = Duration::from_secs(30);
@@ -714,11 +716,23 @@ async fn authenticate_test_peer(
             min_quote_validity_seconds: 100,
             settlement_buffer_seconds: 90,
             rate_limits: crate::ws::types::WsRateLimits {
-                connection: crate::ws::types::RateLimit::Unlimited,
-                wallet: crate::ws::types::RateLimit::Unlimited,
-                rfqs: crate::ws::types::RateLimit::Unlimited,
-                queries: crate::ws::types::RateLimit::Unlimited,
-                liquidity_provider: crate::ws::types::ProviderRateLimit::NotApplicable,
+                connection: crate::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                wallet: crate::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                rfqs: crate::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                queries: crate::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                liquidity_provider: None,
             },
         }),
     )
@@ -823,13 +837,12 @@ async fn sustained_outbound_commands_do_not_starve_inbound_messages() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unreadable_frame_pulls_quotes_and_reconnects() {
+async fn unknown_and_unreadable_frames_keep_the_session_and_its_quotes() {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind websocket peer");
     let address = listener.local_addr().expect("peer address");
     let (send_tx, send_rx) = oneshot::channel();
-    let (cancel_tx, cancel_rx) = oneshot::channel();
     let peer = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept managed connection");
         let mut socket = tokio_tungstenite::accept_async(stream)
@@ -838,56 +851,73 @@ async fn an_unreadable_frame_pulls_quotes_and_reconnects() {
         authenticate_test_peer(&mut socket).await;
         recover_test_peer(&mut socket, false).await;
         send_rx.await.expect("request frames");
-        socket
-            .send(Message::Text(
-                r#"{"type":"BrandNewFrame","data":{}}"#.to_string().into(),
-            ))
-            .await
-            .expect("send unknown frame");
-        let mut cancel_tx = Some(cancel_tx);
+        for frame in [
+            r#"{"type":"BrandNewFrame","data":{"x":1}}"#,
+            r#"{"type":"QuoteUpdate","data":{"rfq_id":"00000000-0000-0000-0000-00000000002a","order_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","reason":"quota_exhausted","message":"x"}}"#,
+            r#"{"type":"Pong","data":{"server_now_at_ms":1}}"#,
+        ] {
+            socket
+                .send(Message::Text(frame.to_string().into()))
+                .await
+                .expect("send frame");
+        }
+        let mut cancelled = false;
         while let Some(Ok(message)) = socket.next().await {
-            if let Message::Text(text) = message
-                && let Ok(ClientMessage::CancelAllQuotes(cancel)) = serde_json::from_str(&text)
-                && let Some(tx) = cancel_tx.take()
-            {
-                let _ = tx.send(cancel.market_pda);
+            if let Message::Text(text) = message {
+                cancelled |= matches!(
+                    serde_json::from_str(&text),
+                    Ok(ClientMessage::CancelAllQuotes(_))
+                );
             }
         }
-        listener
+        cancelled
     });
 
     let mut config = managed_config();
     config.url = format!("ws://{address}");
     let handle = spawn_managed_ws(config).expect("spawn managed websocket");
     let mut events = handle.subscribe_events();
+    let mut messages = handle.subscribe_messages();
     handle.wait_until_ready().await.expect("ready session");
     send_tx.send(()).expect("ask peer to send frames");
 
-    let unreadable = tokio::time::timeout(Duration::from_secs(2), async {
+    let received = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut received = Vec::new();
         loop {
-            if let Ok(ManagedWsEvent::UnreadableFrame(frame)) = events.recv().await {
-                return frame;
+            match messages.recv().await {
+                Ok(inbound) => match inbound.message() {
+                    ServerMessage::Unknown(frame) => received.push(frame.frame_type.clone()),
+                    ServerMessage::Pong(_) => return received,
+                    _ => {}
+                },
+                Err(ManagedReceiveError::Gap { skipped }) => {
+                    received.push(format!("gap {skipped}"));
+                }
+                Err(ManagedReceiveError::Closed) => panic!("message stream closed"),
             }
         }
     })
     .await
-    .expect("unreadable event arrives");
-    assert_eq!(unreadable.frame_type.as_deref(), Some("BrandNewFrame"));
-    let cancelled = tokio::time::timeout(Duration::from_secs(2), cancel_rx)
-        .await
-        .expect("CancelAllQuotes arrives")
-        .expect("peer saw the cancel");
-    assert_eq!(cancelled, crate::ws::types::QueryFilter::All {});
-    let listener = tokio::time::timeout(Duration::from_secs(5), peer)
-        .await
-        .expect("the session ends")
-        .expect("join websocket peer");
-    let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-        .await
-        .expect("the client reconnects")
-        .expect("accept reconnect");
-    drop(stream);
+    .expect("frames arrive");
+    assert_eq!(received, ["BrandNewFrame", "gap 1"]);
+    let mut unreadable = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            ManagedWsEvent::UnreadableFrame(frame) => unreadable.push(frame.frame_type),
+            ManagedWsEvent::Disconnected { .. } | ManagedWsEvent::Reconnecting { .. } => {
+                panic!("the session must survive: {event:?}")
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(unreadable, [Some("QuoteUpdate".to_string())]);
+    assert!(handle.is_ready());
     handle.close().await.expect("close managed websocket");
+    let cancelled = tokio::time::timeout(Duration::from_secs(5), peer)
+        .await
+        .expect("the peer ends")
+        .expect("join websocket peer");
+    assert!(!cancelled, "no CancelAllQuotes on an unreadable frame");
 }
 
 #[test]
@@ -934,11 +964,23 @@ async fn gap_policy_reconnect_reconnects_after_a_subscriber_lags() {
                 min_quote_validity_seconds: 100,
                 settlement_buffer_seconds: 90,
                 rate_limits: crate::ws::types::WsRateLimits {
-                    connection: crate::ws::types::RateLimit::Unlimited,
-                    wallet: crate::ws::types::RateLimit::Unlimited,
-                    rfqs: crate::ws::types::RateLimit::Unlimited,
-                    queries: crate::ws::types::RateLimit::Unlimited,
-                    liquidity_provider: crate::ws::types::ProviderRateLimit::NotApplicable,
+                    connection: crate::ws::types::RateLimit {
+                        per_second: 0,
+                        burst: 0,
+                    },
+                    wallet: crate::ws::types::RateLimit {
+                        per_second: 0,
+                        burst: 0,
+                    },
+                    rfqs: crate::ws::types::RateLimit {
+                        per_second: 0,
+                        burst: 0,
+                    },
+                    queries: crate::ws::types::RateLimit {
+                        per_second: 0,
+                        burst: 0,
+                    },
+                    liquidity_provider: None,
                 },
             }),
         )
@@ -966,11 +1008,11 @@ async fn gap_policy_reconnect_reconnects_after_a_subscriber_lags() {
     });
 
     let mut config = managed_config().with_initial_subscribe(SubscribeData {
-        products: crate::ProductSet::ALL,
+        shapes: crate::ShapeSet::ALL,
         request_id: Uuid::new_v4(),
         channels: vec![WsChannel::Rfqs],
-        underlying_mints: vec![],
-        quote_mints: vec![],
+        underlying_mints: crate::ws::types::MintScope::All {},
+        quote_mints: crate::ws::types::MintScope::All {},
     });
     config.url = format!("ws://{address}");
     config.broadcast_buffer = 4;
@@ -1065,11 +1107,8 @@ async fn backend_session_replaced_frame_terminates_without_reconnect() {
 fn quote(order_byte: u8) -> QuoteMessage {
     QuoteMessage {
         rfq_id: Uuid::new_v4(),
-        terms: OptionTerms::CoveredCall {
-            strike: Strike::new(1),
-        },
-        side: TakerSide::Sell,
-        price: Price::new(2),
+        terms: crate::terms::written_call(1),
+        price: crate::terms::SignedPrice(-2),
         valid_until: crate::QuoteExpiry::from_unix_seconds(100),
         nonce: Nonce::new(3),
         order_id: OrderId::new([order_byte; 32]),
@@ -1103,11 +1142,11 @@ fn request_error_is_routed_by_request_id() {
     let mut tracker = AwaitTracker::new(4);
     let request_id = Uuid::new_v4();
     let message = ClientMessage::Subscribe(SubscribeData {
-        products: crate::ProductSet::ALL,
+        shapes: crate::ShapeSet::ALL,
         request_id,
         channels: vec![WsChannel::Rfqs],
-        underlying_mints: vec![],
-        quote_mints: vec![],
+        underlying_mints: crate::ws::types::MintScope::All {},
+        quote_mints: crate::ws::types::MintScope::All {},
     });
     let _rx = register(&mut tracker, 1, &message);
 
@@ -1132,10 +1171,7 @@ fn correlated_commands() -> [(Uuid, ClientMessage); 3] {
                     228, 214, 147, 210, 78, 100, 108, 183, 135, 132, 38, 34, 93, 144, 210, 96, 127,
                     212, 14, 46, 124, 130, 244, 207, 130, 70, 178, 204, 62, 13, 236, 184,
                 ])),
-                terms: OptionTerms::CoveredCall {
-                    strike: Strike::new(1),
-                },
-                side: TakerSide::Sell,
+                terms: crate::terms::written_call(1),
                 quantity: Quantity::new(1),
                 timeout_seconds: TimeoutSeconds::new(30),
             }),
@@ -1210,12 +1246,11 @@ fn rfq_created_push_does_not_resolve_the_rfq_request() {
             "data": {
                 "rfq_id": Uuid::new_v4(),
                 "rfq_version": 1,
-                "terms": {"type": "covered_call", "strike": "1"},
-                "side": "sell",
+                "terms": {"settlement": "physical", "legs": [{"kind": "call", "strike": "1", "ratio": -1}]},
                 "request_id": request_id,
                 "expires_at": 1,
                 "created_at": 1,
-                "order_options": [],
+                "order_options": {"type": "exact"},
             },
         })
         .to_string(),
@@ -1259,7 +1294,7 @@ fn cancel_rfq_is_correlated_by_its_reply() {
         rfq_version: Default::default(),
         state: crate::ws::types::RfqState::Closed {
             reason: RfqCloseReason::TakerCancelled,
-            winner: crate::ws::types::RfqWinner::None,
+            winner: None,
             at: UNIX_EPOCH,
         },
     });
@@ -1287,7 +1322,7 @@ fn concurrent_quote_acks_are_correlated_out_of_order() {
         state: crate::ws::types::QuoteState::Live {
             rfq_version: crate::RfqVersion::new(1),
             is_best: true,
-            best_price: crate::ws::types::QuotedPrice::None,
+            best_price: None,
         },
     });
     tracker
@@ -1414,7 +1449,8 @@ async fn managed_handle_sends_a_physical_buy_quote() {
         connection_epoch: 1,
     });
     let mut quote = quote(1);
-    quote.side = TakerSide::Buy;
+    quote.terms = quote.terms.negate();
+    quote.price = crate::terms::SignedPrice(2);
 
     let sent = tokio::spawn(async move { handle.send(ClientMessage::Quote(quote)).await });
 
@@ -1423,16 +1459,17 @@ async fn managed_handle_sends_a_physical_buy_quote() {
 }
 
 #[tokio::test]
-async fn managed_handle_passes_buy_rfqs_and_spread_buy_quotes() {
+async fn managed_handle_passes_package_rfqs_and_quotes() {
     let (handle, mut commands) = super::ManagedWsHandle::test_handle(1, 1);
     handle.inject_state(ManagedWsState::Ready {
         connection_epoch: 1,
     });
 
-    let spread = OptionTerms::PutSpread {
-        lower_strike: Strike::new(100),
-        upper_strike: Strike::new(120),
-    };
+    let spread = crate::terms::Terms::cash(&[
+        crate::terms::Leg::new(crate::terms::LegKind::Put, 100, -1),
+        crate::terms::Leg::new(crate::terms::LegKind::Put, 120, 1),
+    ])
+    .unwrap();
     let rfq = ClientMessage::RfqRequest(RfqRequestMessage {
         request_id: Uuid::new_v4(),
         market_pda: MarketId::new(crate::Address32::new([
@@ -1440,7 +1477,6 @@ async fn managed_handle_passes_buy_rfqs_and_spread_buy_quotes() {
             14, 46, 124, 130, 244, 207, 130, 70, 178, 204, 62, 13, 236, 184,
         ])),
         terms: spread,
-        side: TakerSide::Buy,
         quantity: Quantity::new(1),
         timeout_seconds: TimeoutSeconds::new(30),
     });
@@ -1450,8 +1486,8 @@ async fn managed_handle_passes_buy_rfqs_and_spread_buy_quotes() {
     sent.abort();
 
     let mut quote = quote(1);
-    quote.side = TakerSide::Buy;
     quote.terms = spread;
+    quote.price = crate::terms::SignedPrice(5);
     let sent = tokio::spawn(async move { handle.send(ClientMessage::Quote(quote)).await });
     assert!(commands.recv().await.is_some());
     sent.abort();
@@ -1670,7 +1706,7 @@ async fn indicative_response_rechecks_readiness_before_enqueue() {
         crate::ws::types::IndicativePricesResponseMessage {
             request_id: Uuid::new_v4(),
             market_pda: crate::MarketId::new(crate::Address32::new([7; 32])),
-            position_type: crate::PositionType::CoveredCall,
+            kind: crate::LegKind::Call,
             side: TakerSide::Buy,
             prices: Vec::new(),
         },
@@ -1745,7 +1781,7 @@ async fn recover_test_peer(
 ) {
     use crate::ws::types::*;
     let mut reads = 0;
-    while reads < 2 {
+    while reads < 3 {
         let request = receive_client_message(socket).await;
         let reply = match request {
             ClientMessage::GetSubscriptions(m) => {
@@ -1753,8 +1789,8 @@ async fn recover_test_peer(
                     next_cursor: None,
                     request_id: m.request_id,
                     channels: vec![],
-                    underlying_mints: vec![],
-                    quote_mints: vec![],
+                    underlying_mints: crate::ws::types::MintScope::All {},
+                    quote_mints: crate::ws::types::MintScope::All {},
                 })
             }
             ClientMessage::Subscribe(m) => {
@@ -1793,10 +1829,80 @@ async fn recover_test_peer(
                     next_cursor: None,
                 })
             }
+            ClientMessage::GetTokens(m) => {
+                reads += 1;
+                ServerMessage::Tokens(TokensData {
+                    next_cursor: None,
+                    request_id: m.request_id,
+                    tokens: test_tokens(),
+                })
+            }
             other => panic!("unexpected recovery request {other:?}"),
         };
         send_server_message(socket, reply).await;
     }
+}
+
+/// The broadcast fixture's mints: underlying `[1; 32]` at 0 decimals, quote `[2; 32]` at 6.
+fn test_tokens() -> Vec<crate::ws::types::TokenInfo> {
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        tokens: Vec<crate::ws::types::TokenInfo>,
+    }
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("../../tests/fixtures/http_tokens.json")).unwrap();
+    [([1; 32], 0), ([2; 32], 6)]
+        .into_iter()
+        .map(|(mint, decimals)| crate::ws::types::TokenInfo {
+            mint: crate::Address32::new(mint),
+            decimals: crate::types::Decimals::new(decimals),
+            ..fixture.tokens[0].clone()
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_session_binds_its_first_rfq_from_the_warmed_token_list() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind websocket peer");
+    let address = listener.local_addr().expect("peer address");
+    let peer = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept managed connection");
+        let mut socket = tokio_tungstenite::accept_async(stream)
+            .await
+            .expect("websocket handshake");
+        authenticate_test_peer(&mut socket).await;
+        recover_test_peer(&mut socket, false).await;
+        let mut later = Vec::new();
+        while let Some(Ok(Message::Text(text))) = socket.next().await {
+            later.push(text.to_string());
+        }
+        later
+    });
+
+    let mut config = managed_config();
+    config.url = format!("ws://{address}");
+    let handle = spawn_managed_ws(config).expect("spawn managed websocket");
+    handle.wait_until_ready().await.expect("ready session");
+    let rfq = crate::quote::tests::broadcast(
+        crate::quote::tests::covered_call(100),
+        crate::ws::types::OrderOptions::Exact {},
+    );
+    let binding = tokio::time::timeout(Duration::from_secs(1), handle.bind_rfq(&rfq))
+        .await
+        .expect("no token round trip on the hot path")
+        .expect("bound");
+    assert_eq!(binding.decimals().quote, crate::types::Decimals::new(6));
+    handle.close().await.expect("close managed websocket");
+    let later = tokio::time::timeout(Duration::from_secs(5), peer)
+        .await
+        .expect("the peer ends")
+        .expect("join websocket peer");
+    assert!(
+        later.iter().all(|text| !text.contains("GetTokens")),
+        "{later:?}"
+    );
 }
 
 async fn close_with(
@@ -1928,11 +2034,23 @@ async fn auth_error_before_close_keeps_the_close_code() {
                 min_quote_validity_seconds: 100,
                 settlement_buffer_seconds: 90,
                 rate_limits: crate::ws::types::WsRateLimits {
-                    connection: crate::ws::types::RateLimit::Unlimited,
-                    wallet: crate::ws::types::RateLimit::Unlimited,
-                    rfqs: crate::ws::types::RateLimit::Unlimited,
-                    queries: crate::ws::types::RateLimit::Unlimited,
-                    liquidity_provider: crate::ws::types::ProviderRateLimit::NotApplicable,
+                    connection: crate::ws::types::RateLimit {
+                        per_second: 0,
+                        burst: 0,
+                    },
+                    wallet: crate::ws::types::RateLimit {
+                        per_second: 0,
+                        burst: 0,
+                    },
+                    rfqs: crate::ws::types::RateLimit {
+                        per_second: 0,
+                        burst: 0,
+                    },
+                    queries: crate::ws::types::RateLimit {
+                        per_second: 0,
+                        burst: 0,
+                    },
+                    liquidity_provider: None,
                 },
             }),
         )
@@ -2190,4 +2308,66 @@ async fn readiness_ends_as_soon_as_the_server_rejects_the_session() {
     }
     assert!(next_disconnect(&mut events).await.is_some());
     peer.await.expect("peer");
+}
+
+#[tokio::test]
+async fn a_command_in_the_reconnect_window_is_not_sent() {
+    let (handle, mut commands) = super::ManagedWsHandle::test_handle(4, 4);
+    handle.inject_state(ManagedWsState::Ready {
+        connection_epoch: 7,
+    });
+    let send_handle = handle.clone();
+    let send = tokio::spawn(async move { send_handle.send(mm_summary()).await });
+    let await_handle = handle.clone();
+    let send_await = tokio::spawn(async move {
+        await_handle
+            .send_await(mm_summary(), Duration::from_secs(1))
+            .await
+    });
+    let (_cancel_tx, mut cancel_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, _) = broadcast::channel(4);
+    let (state_tx, _) = watch::channel(ManagedWsState::Connecting);
+    let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    super::reconnect_window::wait_reconnect_window(
+        &mut commands,
+        &mut cancel_rx,
+        Duration::from_millis(50),
+        &events_tx,
+        1,
+        &state_tx,
+        &mut shutdown_rx,
+    )
+    .await;
+    assert!(matches!(send.await.unwrap(), Err(ManagedWsError::NotSent)));
+    assert!(matches!(
+        send_await.await.unwrap(),
+        Err(SendAwaitError::NotSent)
+    ));
+}
+
+#[tokio::test]
+async fn a_request_the_session_never_took_is_not_sent() {
+    let (handle, commands) = super::ManagedWsHandle::test_handle(1, 1);
+    handle.inject_state(ManagedWsState::Ready {
+        connection_epoch: 7,
+    });
+    drop(commands);
+    assert!(matches!(
+        handle
+            .send_await(mm_summary(), Duration::from_secs(1))
+            .await,
+        Err(SendAwaitError::NotSent)
+    ));
+}
+
+#[test]
+fn only_errors_raised_before_the_socket_are_definitely_unsent() {
+    assert!(ManagedWsError::NotSent.is_definitely_unsent());
+    assert!(ManagedWsError::Closed.is_definitely_unsent());
+    assert!(!ManagedWsError::Disconnected.is_definitely_unsent());
+    assert!(!ManagedWsError::WriteTimeout.is_definitely_unsent());
+    assert!(SendAwaitError::NotSent.is_definitely_unsent());
+    assert!(SendAwaitError::QueueFull.is_definitely_unsent());
+    assert!(!SendAwaitError::Disconnected.is_definitely_unsent());
+    assert!(!SendAwaitError::Timeout.is_definitely_unsent());
 }

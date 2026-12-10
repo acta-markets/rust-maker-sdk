@@ -413,12 +413,10 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn quote_and_cancellations_keep_fifo_order() {
         use crate::ws::types::{CancelAllQuotesMessage, CancelQuoteData, QuoteMessage};
-        use crate::{OptionTerms, TakerSide};
         let quote = ClientMessage::Quote(QuoteMessage {
             rfq_id: Uuid::nil(),
-            terms: OptionTerms::CoveredCall { strike: 1.into() },
-            side: TakerSide::Sell,
-            price: 2.into(),
+            terms: crate::terms::written_call(1),
+            price: crate::terms::SignedPrice(-2),
             valid_until: crate::QuoteExpiry::from_unix_seconds(100),
             nonce: 3.into(),
             order_id: crate::OrderId::new([1; 32]),

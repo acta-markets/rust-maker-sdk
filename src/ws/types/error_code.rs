@@ -3,7 +3,17 @@ use strum::{EnumString, IntoStaticStr};
 
 /// `Generic.code` / `AuthError.reason`.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, EnumString, IntoStaticStr,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    EnumString,
+    IntoStaticStr,
+    strum::VariantNames,
 )]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
@@ -18,7 +28,6 @@ pub enum WsErrorCode {
     ServerBusy,
     InternalError,
     TemporarilyUnavailable,
-    ClockError,
     TimeOverflow,
     TradingPaused,
     BatchQuotesTooLarge,
@@ -49,8 +58,8 @@ pub enum WsErrorCode {
     VaultSessionInvalidated,
 
     InvalidVaultSubscription,
-    InvalidProducts,
     SubscriptionScopeTooLarge,
+    MintNotInScope,
     HistoryProjectionIncomplete,
     InvalidLimit,
     InvalidCursor,
@@ -62,15 +71,14 @@ pub enum WsErrorCode {
     InvalidStrikeNotional,
     InsufficientCollateral,
     InvalidQuantitySizeRule,
-    ProductNotAllowed,
+    PackageNotAllowed,
     MissingSizeRuleForUnderlyingMint,
     InvalidUnderlyingMintKey,
     MissingTickForUnderlyingMint,
     LadderStrikeSourceUnavailable,
     InvalidStrikes,
-    SpreadInvalidStrikes,
-    SpreadTickViolation,
-    SpreadPremiumInvalid,
+    PackageInvalidStrikes,
+    PackagePremiumInvalid,
     DuplicateRfqId,
     RfqClosed,
     MarketFinalized,

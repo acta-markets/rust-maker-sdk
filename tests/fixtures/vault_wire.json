@@ -1,0 +1,236 @@
+[
+  {
+    "data": {
+      "operator": "YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf",
+      "operator_kind": "delegate",
+      "permissions": 1,
+      "vault_pda": "US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx"
+    },
+    "type": "VaultAuthSuccess"
+  },
+  {
+    "data": {
+      "request_id": "00000000-0000-0000-0000-000000000001",
+      "result": {
+        "execution_id": "0505050505050505050505050505050505050505050505050505050505050505",
+        "in_amount": "1000",
+        "last_valid_block_height": 100,
+        "minimum_out_amount": "980",
+        "mode": "rebalance",
+        "quoted_out_amount": "990",
+        "request_id": "00000000-0000-0000-0000-000000000001",
+        "staging": "none",
+        "tx_base64": "AQAB",
+        "type": "swap_quote",
+        "valid_until": 1800000000
+      }
+    },
+    "type": "Reply"
+  },
+  {
+    "data": {
+      "request_id": "00000000-0000-0000-0000-000000000001",
+      "result": {
+        "execution_id": "0505050505050505050505050505050505050505050505050505050505050505",
+        "type": "swap_submitted"
+      }
+    },
+    "type": "Reply"
+  },
+  {
+    "data": {
+      "execution_id": "0505050505050505050505050505050505050505050505050505050505050505",
+      "request_id": "00000000-0000-0000-0000-000000000001",
+      "state": {
+        "type": "pending"
+      }
+    },
+    "type": "SwapStatus"
+  },
+  {
+    "data": {
+      "execution_id": "0505050505050505050505050505050505050505050505050505050505050505",
+      "request_id": "00000000-0000-0000-0000-000000000001",
+      "state": {
+        "amounts": {
+          "amount_in": "1000",
+          "amount_out": "985"
+        },
+        "signature": "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb",
+        "slot": 9,
+        "type": "finalized"
+      }
+    },
+    "type": "SwapStatus"
+  },
+  {
+    "data": {
+      "execution_id": "0505050505050505050505050505050505050505050505050505050505050505",
+      "request_id": "00000000-0000-0000-0000-000000000001",
+      "state": {
+        "amounts": null,
+        "signature": "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb",
+        "slot": 9,
+        "type": "finalized"
+      }
+    },
+    "type": "SwapStatus"
+  },
+  {
+    "data": {
+      "execution_id": "0505050505050505050505050505050505050505050505050505050505050505",
+      "request_id": "00000000-0000-0000-0000-000000000001",
+      "state": {
+        "reason": {
+          "message": "blockhash expired",
+          "type": "submission_failed"
+        },
+        "transaction_signature": null,
+        "type": "failed"
+      }
+    },
+    "type": "SwapStatus"
+  },
+  {
+    "data": {
+      "execution_id": "0505050505050505050505050505050505050505050505050505050505050505",
+      "request_id": "00000000-0000-0000-0000-000000000001",
+      "state": {
+        "type": "expired"
+      }
+    },
+    "type": "SwapStatus"
+  },
+  {
+    "data": {
+      "execution_id": "0505050505050505050505050505050505050505050505050505050505050505",
+      "request_id": "00000000-0000-0000-0000-000000000001",
+      "state": {
+        "type": "unknown"
+      }
+    },
+    "type": "SwapStatus"
+  },
+  {
+    "data": {
+      "execution_id": "0505050505050505050505050505050505050505050505050505050505050505",
+      "state": {
+        "reason": {
+          "message": "VaultSwapOutputTooLow",
+          "type": "rejected_on_chain"
+        },
+        "transaction_signature": "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb",
+        "type": "failed"
+      },
+      "vault_pda": "US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx"
+    },
+    "type": "SwapSettled"
+  },
+  {
+    "data": {
+      "order_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "request_id": "00000000-0000-0000-0000-000000000001",
+      "state": {
+        "type": "pending"
+      }
+    },
+    "type": "OrderStatus"
+  },
+  {
+    "data": {
+      "order_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "request_id": "00000000-0000-0000-0000-000000000001",
+      "state": {
+        "position_pda": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+        "type": "confirmed"
+      }
+    },
+    "type": "OrderStatus"
+  },
+  {
+    "data": {
+      "order_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "request_id": "00000000-0000-0000-0000-000000000001",
+      "state": {
+        "closed": true,
+        "filled": "400",
+        "positions": [
+          {
+            "order": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+            "position_pda": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
+            "quantity": "400"
+          }
+        ],
+        "type": "distributed"
+      }
+    },
+    "type": "OrderStatus"
+  },
+  {
+    "data": {
+      "order_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "request_id": "00000000-0000-0000-0000-000000000001",
+      "state": {
+        "reason": {
+          "message": "custom program error",
+          "type": "rejected_on_chain"
+        },
+        "type": "failed"
+      }
+    },
+    "type": "OrderStatus"
+  },
+  {
+    "data": {
+      "order_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "request_id": "00000000-0000-0000-0000-000000000001",
+      "state": {
+        "type": "expired"
+      }
+    },
+    "type": "OrderStatus"
+  },
+  {
+    "data": {
+      "order_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "request_id": "00000000-0000-0000-0000-000000000001",
+      "state": {
+        "type": "unknown"
+      }
+    },
+    "type": "OrderStatus"
+  },
+  {
+    "data": {
+      "order_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "order_version": 3,
+      "state": {
+        "reason": {
+          "message": "keeper unreachable",
+          "type": "not_submitted"
+        },
+        "type": "failed"
+      }
+    },
+    "type": "OrderUpdate"
+  },
+  {
+    "data": {
+      "order_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "rfq_id": "00000000-0000-0000-0000-000000000001",
+      "state": {
+        "closed": false,
+        "filled": "400",
+        "positions": [
+          {
+            "order": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+            "position_pda": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
+            "quantity": "400"
+          }
+        ],
+        "type": "distributed"
+      }
+    },
+    "type": "QuoteUpdate"
+  }
+]

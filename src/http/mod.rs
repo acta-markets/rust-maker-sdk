@@ -11,18 +11,14 @@ use reqwest::header::{ETAG, IF_NONE_MATCH};
 use serde::de::DeserializeOwned;
 
 pub use types::{
-    Atoms, CycleGeneration, CycleReturn, CycleState, DepositWindow, ExposureDecimals, ExposureSpot,
-    GenerationStart, Metric, Moneyness, NextCapitalStep, PositionClose, Transaction, VaultBalances,
-    VaultGeneration, VaultMetadataState, VaultStatsState, VaultTvl,
-};
-pub use types::{
-    CountLimit, HoldingFunding, HoldingType, PendingVaultUpdate, PremiumFlow, ProjectionCursor,
-    RequestQueue, TokenProgramKind, UnfundedHolding, Vault, VaultCapacity, VaultCycle,
-    VaultDepositRequest, VaultExposure, VaultExposurePosition, VaultExposureTotal, VaultFees,
-    VaultLeg, VaultMetadata, VaultObligations, VaultPerformance, VaultPolicy, VaultPosition,
-    VaultPositionProduct, VaultPositionRole, VaultPositionStatus, VaultPositionType, VaultPremium,
-    VaultReturns, VaultStaging, VaultSwapRecord, VaultSwapRecordKind, VaultSwapStaging,
-    VaultUpdateKind, VaultWithdrawRequest, Venue, WindowReturn,
+    AprEstimate, CycleState, ExposureDecimals, ExposureSpot, HoldingFunding, HoldingType,
+    Moneyness, NextCapitalStep, PendingVaultUpdate, PositionClose, PremiumFlow, ProjectionCursor,
+    RequestQueue, TokenProgramKind, UnfundedHolding, Vault, VaultBalances, VaultCycle,
+    VaultDepositRequest, VaultExposure, VaultExposurePosition, VaultExposureTotal, VaultFeatured,
+    VaultFees, VaultGeneration, VaultLeg, VaultMetadata, VaultObligations, VaultPerformance,
+    VaultPosition, VaultPositionRole, VaultPositionStatus, VaultPremium, VaultReturns,
+    VaultStaging, VaultStatsState, VaultSwapRecord, VaultSwapRecordKind, VaultSwapStaging,
+    VaultTvl, VaultUpdateKind, VaultWithdrawRequest, Venue, WindowReturn,
 };
 use types::{MarketsResponse, TokensResponse, VaultPositionsResponse, VaultsResponse};
 use types::{VaultCyclesResponse, VaultRequestsResponse, VaultSwapsResponse};
@@ -51,7 +47,6 @@ pub struct MarketFilter {
     pub underlying_mint: Option<crate::Address32>,
     pub quote_mint: Option<crate::Address32>,
     pub expiry_ts: Option<u64>,
-    pub is_put: Option<bool>,
     pub active: Option<bool>,
 }
 
@@ -66,9 +61,6 @@ impl MarketFilter {
         }
         if let Some(expiry) = self.expiry_ts {
             params.push(format!("expiry_ts={expiry}"));
-        }
-        if let Some(is_put) = self.is_put {
-            params.push(format!("is_put={is_put}"));
         }
         if let Some(active) = self.active {
             params.push(format!("active={active}"));
@@ -140,8 +132,7 @@ impl HttpClient {
         Ok(response.vaults)
     }
 
-    /// Vaults whose primary delegate is `delegate` with an unexpired grant, the
-    /// same rule `/vault` authentication applies.
+    /// Vaults whose primary delegate is `delegate`, the same rule `/vault` authentication applies.
     pub async fn delegated_vaults(
         &self,
         delegate: crate::Address32,
@@ -266,7 +257,7 @@ impl HttpClient {
         let response: VaultSwapsResponse = crate::paging::fetch_all(
             |cursor| {
                 let path = path.clone();
-                async move { self.get(&Self::page_path(&path, 200, &cursor)?).await }
+                async move { self.get(&Self::page_path(&path, 100, &cursor)?).await }
             },
             |all: &VaultSwapsResponse| all.next_cursor.as_deref(),
             |all, page| {

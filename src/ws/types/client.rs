@@ -1,8 +1,8 @@
 use crate::Address32;
+use crate::terms::{LegKind, ShapeSet, SignedPrice, Terms};
 use crate::types::QuoteExpiry;
 use crate::types::ids::{
-    MarketId, Nonce, OptionTerms, OrderId, PositionType, Price, Quantity, Strike, TakerSide,
-    TimeoutSeconds,
+    MarketId, Nonce, OrderId, Price, Quantity, Strike, TakerSide, TimeoutSeconds,
 };
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::client_query::*;
 use super::client_vault::*;
-use super::common::{MarketDescriptor, WsChannel};
+use super::common::{MarketDescriptor, MintScope, WsChannel};
 
 #[derive(Debug, Clone, Serialize, Deserialize, IntoStaticStr)]
 #[serde(tag = "type", content = "data")]
@@ -116,11 +116,11 @@ pub struct CancelRfqData {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubscribeData {
-    pub products: crate::ProductSet,
+    pub shapes: ShapeSet,
     pub request_id: Uuid,
     pub channels: Vec<WsChannel>,
-    pub underlying_mints: Vec<Address32>,
-    pub quote_mints: Vec<Address32>,
+    pub underlying_mints: MintScope,
+    pub quote_mints: MintScope,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +129,7 @@ pub struct UnsubscribeData {
     pub channels: Vec<WsChannel>,
 }
 
+/// Mints to add to an `only` scope; `all` already follows them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddMintsData {
     pub request_id: Uuid,
@@ -136,6 +137,8 @@ pub struct AddMintsData {
     pub quote_mints: Vec<Address32>,
 }
 
+/// Mints to drop from an `only` scope; the server refuses dropping a mint from `all` with
+/// `mint_not_in_scope`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoveMintsData {
     pub request_id: Uuid,
@@ -176,9 +179,10 @@ pub struct GetMyReferralInfoData {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuoteMessage {
     pub rfq_id: Uuid,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
-    pub price: Price,
+    /// The RFQ's package, or for a single physical option one of its `order_options`.
+    pub terms: Terms,
+    /// Per package unit: positive, the taker pays.
+    pub price: SignedPrice,
     pub valid_until: QuoteExpiry,
     pub nonce: Nonce,
     pub order_id: OrderId,
@@ -190,9 +194,10 @@ pub struct QuoteMessage {
 pub struct ReplaceQuoteMessage {
     pub replaced_order_id: OrderId,
     pub rfq_id: Uuid,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
-    pub price: Price,
+    /// The RFQ's package, or for a single physical option one of its `order_options`.
+    pub terms: Terms,
+    /// Per package unit: positive, the taker pays.
+    pub price: SignedPrice,
     pub valid_until: QuoteExpiry,
     pub nonce: Nonce,
     pub order_id: OrderId,
@@ -210,8 +215,8 @@ pub struct RfqRequestMessage {
     /// `RfqUpdate` if the RFQ ended); the same key with different parameters is `duplicate_rfq_id`.
     pub request_id: Uuid,
     pub market_pda: MarketId,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
+    /// The package the taker gets.
+    pub terms: Terms,
     pub quantity: Quantity,
     pub timeout_seconds: TimeoutSeconds,
 }
@@ -228,7 +233,7 @@ pub struct AcceptQuoteMessage {
 pub struct IndicativePricesRequestMessage {
     pub request_id: Uuid,
     pub market_descriptor: MarketDescriptor,
-    pub position_type: PositionType,
+    pub kind: LegKind,
     pub side: TakerSide,
     pub strikes: Vec<Strike>,
 }
@@ -237,7 +242,7 @@ pub struct IndicativePricesRequestMessage {
 pub struct IndicativePricesResponseMessage {
     pub request_id: Uuid,
     pub market_pda: MarketId,
-    pub position_type: PositionType,
+    pub kind: LegKind,
     pub side: TakerSide,
     pub prices: Vec<IndicativeStrikePrice>,
 }

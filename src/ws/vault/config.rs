@@ -11,12 +11,14 @@ pub struct VaultOperatorConfig {
     pub request_timeout: Duration,
     pub(super) vault_pda: crate::Address32,
     pub(super) operator: Arc<dyn SignerLike + Send + Sync>,
+    #[cfg(feature = "chain-rpc")]
+    pub(super) capital_cycle: Option<super::CapitalCycle>,
 }
 
 impl VaultOperatorConfig {
     #[must_use]
     pub fn new(
-        products: crate::ProductSet,
+        shapes: crate::ShapeSet,
         url: impl Into<String>,
         hello: HelloData,
         vault_pda: impl Into<crate::Address32>,
@@ -29,13 +31,23 @@ impl VaultOperatorConfig {
             crate::Address32::new(operator.pubkey_bytes()),
             ChallengeSigning::Local(Arc::clone(&operator)),
         )
-        .with_vault_auth(vault_pda, products);
+        .with_vault_auth(vault_pda, shapes);
         Self {
             managed,
             request_timeout: Duration::from_secs(5),
             vault_pda,
             operator,
+            #[cfg(feature = "chain-rpc")]
+            capital_cycle: None,
         }
+    }
+
+    /// Run the vault's capital cycle beside the session, for as long as the client lives.
+    #[cfg(feature = "chain-rpc")]
+    #[must_use]
+    pub fn with_capital_cycle(mut self, cycle: super::CapitalCycle) -> Self {
+        self.capital_cycle = Some(cycle);
+        self
     }
 
     #[must_use]

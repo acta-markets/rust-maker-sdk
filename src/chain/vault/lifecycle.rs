@@ -49,7 +49,7 @@ impl VaultManager {
         if prices.is_empty() {
             return Err(VaultChainError::MissingPriceSection);
         }
-        let mut accounts = self.owner_equity_accounts();
+        let mut accounts = self.process_equity(&[]).accounts;
         accounts.push(AccountMeta::new(
             ata(
                 &self.args.actor,
@@ -150,7 +150,7 @@ impl VaultManager {
     /// Pass no prices when second custody is empty; otherwise supply both routes.
     #[must_use]
     pub fn finalize_shutdown(&self, prices: &[AccountMeta]) -> Instruction {
-        let mut accounts = self.owner_equity_accounts();
+        let mut accounts = self.process_equity(&[]).accounts;
         accounts.extend_from_slice(prices);
         self.instruction(VaultIx::FinalizeShutdown, accounts, &[])
     }
@@ -164,8 +164,6 @@ impl VaultManager {
             vec![
                 AccountMeta::new(p.actor, true),
                 AccountMeta::new(a.vault, false),
-                AccountMeta::new(a.delegate, false),
-                AccountMeta::new(a.policy, false),
                 AccountMeta::new_readonly(p.share_mint, false),
                 AccountMeta::new(a.vault_main_ata, false),
                 AccountMeta::new(a.vault_second_ata, false),
@@ -207,11 +205,5 @@ impl VaultManager {
             ],
             data,
         )
-    }
-
-    fn owner_equity_accounts(&self) -> Vec<AccountMeta> {
-        let mut accounts = self.process_equity(&[]).accounts;
-        accounts.remove(3);
-        accounts
     }
 }

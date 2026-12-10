@@ -170,15 +170,15 @@ impl ManagedWsConfig {
     pub(crate) fn with_vault_auth(
         mut self,
         vault_pda: crate::Address32,
-        products: crate::ProductSet,
+        shapes: crate::ShapeSet,
     ) -> Self {
         self.auth_flow = AuthFlow::Vault { vault_pda };
         self.initial_subscribe = Some(SubscribeData {
-            products,
+            shapes,
             request_id: uuid::Uuid::new_v4(),
             channels: vec![crate::ws::types::WsChannel::Vaults],
-            underlying_mints: vec![],
-            quote_mints: vec![],
+            underlying_mints: crate::ws::types::MintScope::All {},
+            quote_mints: crate::ws::types::MintScope::All {},
         });
         self.with_endpoint(MakerWsEndpoint::Vault)
     }

@@ -41,22 +41,22 @@ pub(super) enum VaultIx {
     ProcessDeposits = 39,
     FinalizeVaultCycle = 40,
     SetAcceptingDeposits = 44,
-    RotateVaultDelegate = 47,
+    SetVaultDelegate = 47,
     ProposeVaultUpdate = 55,
     ApplyVaultUpdate = 56,
     CancelVaultUpdate = 57,
     ProcessFinalWithdrawal = 60,
     OpenPositionBetweenVaults = 61,
-    OpenSpreadForVaultWriter = 78,
-    OpenSpreadForVaultHolder = 79,
-    OpenSpreadBetweenVaults = 80,
+    OpenStructureForVaultWriter = 78,
+    OpenStructureForVaultHolder = 79,
+    OpenStructureBetweenVaults = 80,
     OpenPositionForVaultTakerBuy = 82,
-    OpenSpreadForVaultTakerBuy = 83,
+    OpenStructureForVaultTakerBuy = 83,
     OpenPositionBetweenVaultsTakerBuy = 84,
-    OpenSpreadBetweenVaultsTakerBuy = 85,
-    DisableVaultDelegate = 62,
+    OpenStructureBetweenVaultsTakerBuy = 85,
     ClosingConvertToMain = 68,
     VaultStagingSwap = 76,
+    VaultLiquidatePosition = 87,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,7 +185,7 @@ pub struct VaultManagerArgs {
     pub program_id: Pubkey,
     pub vault_id: [u8; 32],
     pub actor: Pubkey,
-    /// Authority stored in the vault's current delegate account.
+    /// The vault's `primary_delegate`.
     pub delegate_authority: Pubkey,
     pub main_mint: Pubkey,
     pub second_mint: Pubkey,
@@ -199,8 +199,6 @@ pub struct VaultManagerArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VaultAddresses {
     pub vault: Pubkey,
-    pub policy: Pubkey,
-    pub delegate: Pubkey,
     pub global_config: Pubkey,
     pub swap_venues: Pubkey,
     pub main_price_route: Pubkey,
@@ -289,6 +287,7 @@ impl VaultManager {
             boundary_shares: 0,
             staging,
             second_leg_generation: args.second_leg_generation,
+            delegate_permissions: crate::VaultDelegatePermissions::ALL,
         }
     }
 
@@ -337,8 +336,6 @@ impl VaultManager {
         let manager_stake_authority = pda::manager_stake(program_id, &vault).0;
         let addresses = VaultAddresses {
             vault,
-            policy: pda::vault_policy(program_id, &vault).0,
-            delegate: pda::vault_delegate(program_id, &vault, &args.delegate_authority).0,
             global_config: pda::global_config(program_id).0,
             swap_venues: pda::swap_venues(program_id).0,
             main_price_route: pda::price_route(program_id, &args.main_mint).0,
@@ -362,7 +359,6 @@ impl VaultManager {
             vec![
                 AccountMeta::new_readonly(self.args.actor, true),
                 AccountMeta::new(self.addresses.vault, false),
-                AccountMeta::new_readonly(self.addresses.delegate, false),
                 AccountMeta::new_readonly(self.args.share_mint, false),
                 AccountMeta::new_readonly(self.addresses.manager_stake_ata, false),
             ],
@@ -393,8 +389,6 @@ impl VaultManager {
         let mut accounts = vec![
             AccountMeta::new_readonly(self.args.actor, true),
             AccountMeta::new(a.vault, false),
-            AccountMeta::new_readonly(a.policy, false),
-            AccountMeta::new_readonly(a.delegate, false),
             AccountMeta::new(self.args.share_mint, false),
             AccountMeta::new(a.vault_main_ata, false),
             AccountMeta::new(a.vault_second_ata, false),
@@ -429,11 +423,10 @@ impl VaultManager {
         let payouts: Vec<DepositPayout> = payouts.into_iter().map(Into::into).collect();
         validate_batch(payouts.iter().map(|payout| &payout.user), payouts.len())?;
         let (program_id, vault) = (&self.args.program_id, &self.addresses.vault);
-        let mut accounts = Vec::with_capacity(11 + payouts.len() * 7);
+        let mut accounts = Vec::with_capacity(10 + payouts.len() * 7);
         accounts.extend([
             AccountMeta::new(self.args.actor, true),
             AccountMeta::new(*vault, false),
-            AccountMeta::new_readonly(self.addresses.delegate, false),
             AccountMeta::new(self.args.share_mint, false),
             AccountMeta::new(self.addresses.vault_main_ata, false),
             AccountMeta::new_readonly(self.args.main_mint, false),
@@ -483,11 +476,10 @@ impl VaultManager {
         let payouts: Vec<WithdrawalPayout> = payouts.into_iter().map(Into::into).collect();
         validate_batch(payouts.iter().map(|payout| &payout.user), payouts.len())?;
         let (program_id, vault) = (&self.args.program_id, &self.addresses.vault);
-        let mut accounts = Vec::with_capacity(10 + payouts.len() * 7);
+        let mut accounts = Vec::with_capacity(9 + payouts.len() * 7);
         accounts.extend([
             AccountMeta::new(self.args.actor, true),
             AccountMeta::new(*vault, false),
-            AccountMeta::new_readonly(self.addresses.delegate, false),
             AccountMeta::new(self.args.share_mint, false),
             AccountMeta::new(self.addresses.vault_main_ata, false),
             AccountMeta::new_readonly(self.args.main_mint, false),
@@ -537,7 +529,6 @@ impl VaultManager {
             vec![
                 AccountMeta::new(self.args.actor, true),
                 AccountMeta::new(a.vault, false),
-                AccountMeta::new_readonly(a.delegate, false),
                 AccountMeta::new(user, false),
                 AccountMeta::new(pda::withdraw_request(program_id, &a.vault, &user).0, false),
                 AccountMeta::new_readonly(escrow, false),
@@ -581,11 +572,6 @@ impl VaultManager {
             vec![
                 AccountMeta::new_readonly(self.args.actor, true),
                 AccountMeta::new(self.addresses.vault, false),
-                AccountMeta::new_readonly(self.addresses.policy, false),
-                AccountMeta::new_readonly(self.addresses.delegate, false),
-                AccountMeta::new(self.addresses.vault_main_ata, false),
-                AccountMeta::new_readonly(self.args.main_mint, false),
-                AccountMeta::new_readonly(self.args.main_token_program, false),
             ],
             &[],
         )

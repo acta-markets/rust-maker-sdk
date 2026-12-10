@@ -1,8 +1,6 @@
 use std::time::Duration;
 
-use acta_maker_sdk::ws::reconnect::{
-    jittered_reconnect_delay, jittered_reconnect_delay_with_ratio, next_reconnect_delay,
-};
+use acta_maker_sdk::ws::reconnect::{jittered_reconnect_delay_with_ratio, next_reconnect_delay};
 
 #[test]
 fn next_delay_doubles() {
@@ -28,7 +26,7 @@ fn next_delay_caps_at_max() {
 fn jittered_delay_within_bounds() {
     let base = Duration::from_secs(10);
     for _ in 0..20 {
-        let jittered = jittered_reconnect_delay(base);
+        let jittered = jittered_reconnect_delay_with_ratio(base, 0.2);
         let ms = jittered.as_millis();
         assert!(ms >= 8000, "jittered {ms}ms < 8000ms");
         assert!(ms <= 12001, "jittered {ms}ms > 12001ms");

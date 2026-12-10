@@ -9,13 +9,14 @@
       "underlying_mint": {
         "type": "all"
       },
-      "status": [
-        "open",
-        "funded"
-      ],
-      "min_expiry_ts": {
-        "type": "unbounded"
+      "status": {
+        "type": "only",
+        "value": [
+          "open",
+          "funded"
+        ]
       },
+      "min_expiry_ts": null,
       "limit": 50,
       "cursor": {
         "type": "start"
@@ -44,7 +45,146 @@
     "type": "PositionSummary",
     "data": {
       "request_id": "f1b3d5e7-9a2c-4d84-8e6a-4b6c8d0e2f59",
-      "summaries": [],
+      "summaries": [
+        {
+          "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "quote_decimals": 6,
+          "premium_all_time": "18000000",
+          "premium_30d": "9007199254740993",
+          "open_positions": 3,
+          "daily": [
+            {
+              "day": "2026-11-01",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-02",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-03",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-04",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-05",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-06",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-07",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-08",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-09",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-10",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-11",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-12",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-13",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-14",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-15",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-16",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-17",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-18",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-19",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-20",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-21",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-22",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-23",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-24",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-25",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-26",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-27",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-28",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-29",
+              "premium": "0"
+            },
+            {
+              "day": "2026-11-30",
+              "premium": "0"
+            }
+          ],
+          "realized_pnl": "-1000000",
+          "settled_positions": 6,
+          "wins": 3,
+          "losses": 2,
+          "break_even": 1,
+          "premium_paid_all_time": "15000000",
+          "open_sold_positions": 2,
+          "open_sold_collateral": "300000000",
+          "open_sold_annualized_premium": "9000000"
+        }
+      ],
       "next_cursor": null
     }
   },
@@ -127,10 +267,10 @@
       "underlying_mint": {
         "type": "all"
       },
-      "status": [],
-      "min_expiry_ts": {
-        "type": "unbounded"
+      "status": {
+        "type": "all"
       },
+      "min_expiry_ts": null,
       "limit": 200,
       "cursor": {
         "type": "start"
@@ -160,9 +300,6 @@
       "quote_mint": {
         "type": "all"
       },
-      "is_put": {
-        "type": "all"
-      },
       "limit": 200,
       "cursor": {
         "type": "start"
@@ -183,17 +320,14 @@
     "type": "GetMarketsForMaker",
     "data": {
       "request_id": "a1b2c3d4-0000-4000-8000-000000000012",
-      "underlying_mints": [],
-      "quote_mints": [],
-      "min_expiry_ts": {
-        "type": "unbounded"
-      },
-      "max_expiry_ts": {
-        "type": "unbounded"
-      },
-      "is_put": {
+      "underlying_mints": {
         "type": "all"
       },
+      "quote_mints": {
+        "type": "all"
+      },
+      "min_expiry_ts": null,
+      "max_expiry_ts": null,
       "limit": 200,
       "cursor": {
         "type": "start"
@@ -208,8 +342,12 @@
         "rfqs",
         "trades"
       ],
-      "underlying_mints": [],
-      "quote_mints": [],
+      "underlying_mints": {
+        "type": "all"
+      },
+      "quote_mints": {
+        "type": "all"
+      },
       "next_cursor": null
     }
   },
@@ -232,19 +370,30 @@
           "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "quote_symbol": "USDC",
           "quote_decimals": 6,
-          "terms": {
-            "type": "covered_call",
-            "strike": "160000000000"
+          "state": {
+            "type": "open"
           },
-          "side": "sell",
-          "state": "open",
           "quantity": "1000000000",
-          "price": "5000000000",
-          "total_premium": "4975000",
           "created_at": 1710000042,
           "expiry_ts": 1710600000,
-          "underlying_price": {
-            "type": "unavailable"
+          "underlying_price": null,
+          "side": {
+            "terms": {
+              "settlement": "physical",
+              "legs": [
+                {
+                  "kind": "call",
+                  "strike": "160000000000",
+                  "ratio": 1
+                }
+              ]
+            },
+            "premium": "5000000000",
+            "premium_atoms": "5000000",
+            "collateral": {
+              "type": "quote",
+              "atoms": "0"
+            }
           }
         }
       ],
@@ -280,20 +429,25 @@
           "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "quote_symbol": "USDC",
           "quote_decimals": 6,
-          "terms": {
-            "type": "covered_call",
-            "strike": "160000000000"
-          },
-          "side": "sell",
           "taker_owner": "5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84",
           "quantity": "1000000000",
-          "price": "5000000000",
           "transaction_signature": "1111111111111111111111111111111111111111111111111111111111111111",
           "position": {
             "type": "confirmed",
             "position_pda": "75NqraLLofiLUpNQg2wUPG6CJpxcaGEZUwuNrnAgvcTP"
           },
-          "confirmed_at": 1710000042
+          "confirmed_at": 1710000042,
+          "terms": {
+            "settlement": "physical",
+            "legs": [
+              {
+                "kind": "call",
+                "strike": "160000000000",
+                "ratio": 1
+              }
+            ]
+          },
+          "price": "5000000000"
         }
       ],
       "next_cursor": null
@@ -305,20 +459,22 @@
       "request_id": "2c7e4a91-5d3b-4f60-9a8e-1b4c6d2f7e05",
       "markets": [
         {
-          "products": [
-            "covered_call",
-            "call_spread"
-          ],
+          "shapes": {
+            "physical_single": true,
+            "collar": false,
+            "cash": {
+              "type": "legs",
+              "min_legs": 2,
+              "max_legs": 2,
+              "max_ratio": 1
+            }
+          },
           "market_descriptor": {
-            "chain_id": 0,
             "program_id": "33Ezs5eoa16QyPW8wifnyz2nCyMEcq2crqkVBNjnTE8U",
             "market_pda": "11111111111111111111111111111111",
             "underlying_mint": "So11111111111111111111111111111111111111112",
             "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-            "expiry_ts": 1710600000,
-            "is_put": false,
-            "collateral_mint": "So11111111111111111111111111111111111111112",
-            "settlement_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+            "expiry_ts": 1710600000
           },
           "underlying_oracle_pda": "11111111111111111111111111111111",
           "quote_oracle_pda": "11111111111111111111111111111111",
@@ -355,16 +511,16 @@
         {
           "underlying_mint": "So11111111111111111111111111111111111111112",
           "symbol": "SOL",
-          "current_oi": "500000000000",
-          "max_oi": "1000000000000",
+          "used": "500000000000",
+          "max": "1000000000000",
           "utilization": 0.5
         }
       ],
       "markets": [
         {
           "market_pda": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
-          "current_oi": "100000000000",
-          "max_oi": "250000000000",
+          "used": "100000000000",
+          "max": "250000000000",
           "utilization": 0.4
         }
       ],
@@ -372,8 +528,8 @@
         {
           "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "symbol": "USDC",
-          "current_notional": "2000000000",
-          "max_notional": "10000000000",
+          "used": "2000000000",
+          "max": "10000000000",
           "utilization": 0.2
         }
       ],
@@ -381,12 +537,8 @@
         {
           "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "symbol": "USDC",
-          "current_liability": "50000000",
-          "policy": {
-            "type": "limited",
-            "max_liability": "100000000",
-            "headroom": "50000000"
-          }
+          "used": "50000000",
+          "max": "100000000"
         }
       ],
       "next_cursor": null
@@ -407,15 +559,15 @@
     "data": {
       "request_id": "00000000-0000-4000-8000-000000000001",
       "positions": {
-        "current": 12,
-        "limit": 50
+        "used": 12,
+        "max": 50
       },
       "notional": [
         {
           "underlying_mint": "So11111111111111111111111111111111111111112",
           "symbol": "SOL",
-          "current": "800000000000",
-          "limit": "2000000000000"
+          "used": "800000000000",
+          "max": "2000000000000"
         }
       ],
       "balances": [
@@ -432,12 +584,8 @@
         {
           "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "symbol": "USDC",
-          "current_liability": "20000000",
-          "policy": {
-            "type": "limited",
-            "max_liability": "100000000",
-            "headroom": "80000000"
-          }
+          "used": "20000000",
+          "max": "100000000"
         }
       ],
       "next_cursor": null
@@ -459,19 +607,22 @@
       "request_id": "a1b2c3d4-0000-4000-8000-000000000008",
       "markets": [
         {
-          "pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+          "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
           "underlying_mint": "So11111111111111111111111111111111111111112",
           "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "expiry_ts": 1710600000,
-          "is_put": false,
-          "products": [
-            "covered_call",
-            "call_spread"
-          ],
+          "shapes": {
+            "physical_single": true,
+            "collar": false,
+            "cash": {
+              "type": "legs",
+              "min_legs": 2,
+              "max_legs": 2,
+              "max_ratio": 1
+            }
+          },
           "status": "active",
-          "settlement": {
-            "type": "pending"
-          }
+          "settlement_price": null
         }
       ],
       "next_cursor": null
@@ -521,9 +672,7 @@
           "protocol_fees": {
             "type": "not_quote_token"
           },
-          "display": {
-            "type": "unset"
-          }
+          "display": null
         },
         {
           "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
@@ -547,7 +696,6 @@
             "volume_bps": 10
           },
           "display": {
-            "type": "described",
             "name": "USD Coin",
             "logo_url": "https://acta.example/tokens/usdc.svg",
             "asset_class": "crypto",
@@ -573,12 +721,6 @@
           "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "quote_symbol": "USDC",
           "quote_decimals": 6,
-          "terms": {
-            "type": "covered_call",
-            "strike": "160000000000"
-          },
-          "side": "sell",
-          "price": "5000000000",
           "quantity": "1000000000",
           "valid_until": 1710000120,
           "state": {
@@ -586,7 +728,18 @@
             "rank": "best",
             "rfq_version": 1
           },
-          "created_at": 1710000010
+          "created_at": 1710000010,
+          "terms": {
+            "settlement": "physical",
+            "legs": [
+              {
+                "kind": "call",
+                "strike": "160000000000",
+                "ratio": -1
+              }
+            ]
+          },
+          "price": "-5000000000"
         }
       ],
       "next_cursor": null
@@ -598,15 +751,20 @@
       "request_id": "a1b2c3d4-0000-4000-8000-000000000012",
       "markets": [
         {
-          "products": [
-            "covered_call",
-            "call_spread"
-          ],
+          "shapes": {
+            "physical_single": true,
+            "collar": false,
+            "cash": {
+              "type": "legs",
+              "min_legs": 2,
+              "max_legs": 2,
+              "max_ratio": 1
+            }
+          },
           "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
           "underlying_mint": "So11111111111111111111111111111111111111112",
           "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "expiry_ts": 1710600000,
-          "is_put": false,
           "is_finalized": false,
           "underlying_symbol": "SOL",
           "quote_symbol": "USDC"
@@ -622,15 +780,15 @@
       "maker_pda": "HYe9CryCnQ3ZviCwoG8X7REFoSBK7HCjrhWWMpNtTah1",
       "caps": {
         "positions": {
-          "current": 5,
-          "limit": 100
+          "used": 5,
+          "max": 100
         },
         "notional": [
           {
             "underlying_mint": "So11111111111111111111111111111111111111112",
             "symbol": "SOL",
-            "current": "50000000000",
-            "limit": "200000000000"
+            "used": "50000000000",
+            "max": "200000000000"
           }
         ],
         "balances": [
@@ -647,12 +805,8 @@
           {
             "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
             "symbol": "USDC",
-            "current_liability": "20000000",
-            "policy": {
-              "type": "limited",
-              "max_liability": "100000000",
-              "headroom": "80000000"
-            }
+            "used": "20000000",
+            "max": "100000000"
           }
         ]
       },
@@ -670,7 +824,7 @@
     "data": {
       "request_id": "00000000-0000-4000-8000-000000000001",
       "market_pda": "11111111111111111111111111111111",
-      "position_type": "covered_call",
+      "kind": "call",
       "side": "sell",
       "limit": 200,
       "cursor": {
@@ -718,16 +872,21 @@
       },
       "markets": [
         {
-          "products": [
-            "covered_call",
-            "call_spread"
-          ],
+          "shapes": {
+            "physical_single": true,
+            "collar": false,
+            "cash": {
+              "type": "legs",
+              "min_legs": 2,
+              "max_legs": 2,
+              "max_ratio": 1
+            }
+          },
           "market_pda": "11111111111111111111111111111111",
           "expiry_ts": 1710600000,
-          "is_put": false,
           "indicatives": [
             {
-              "position_type": "covered_call",
+              "kind": "call",
               "side": "sell",
               "freshness": {
                 "type": "fresh",
@@ -736,10 +895,7 @@
               "strikes": [
                 {
                   "strike": "160000000000",
-                  "price": {
-                    "type": "quoted",
-                    "price": "50000000"
-                  }
+                  "price": "50000000"
                 }
               ]
             }
@@ -754,7 +910,7 @@
     "data": {
       "request_id": "00000000-0000-4000-8000-000000000001",
       "market_pda": "11111111111111111111111111111111",
-      "position_type": "covered_call",
+      "kind": "call",
       "side": "sell",
       "freshness": {
         "type": "fresh",
@@ -763,16 +919,11 @@
       "strikes": [
         {
           "strike": "450000000000",
-          "price": {
-            "type": "quoted",
-            "price": "5000000"
-          }
+          "price": "5000000"
         },
         {
           "strike": "460000000000",
-          "price": {
-            "type": "none"
-          }
+          "price": null
         }
       ],
       "next_cursor": null
@@ -788,15 +939,16 @@
           "underlying_symbol": "SOL",
           "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
           "quote_symbol": "USDC",
-          "position_type": "covered_call",
+          "kind": "call",
           "apr": {
-            "type": "available",
             "min": 5.2,
             "max": 18.7
           },
-          "cap_filled_pct": 0.45,
-          "cap_total": "100000000000",
-          "cap_used": "45000000000",
+          "cap": {
+            "used": "45000000000",
+            "max": "100000000000",
+            "utilization": 0.45
+          },
           "strikes_count": 3,
           "nearest_market_pda": "11111111111111111111111111111111",
           "markets_count": 2,

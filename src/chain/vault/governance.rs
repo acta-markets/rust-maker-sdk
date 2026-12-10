@@ -8,15 +8,7 @@ use crate::chain::ix::{
     ASSOCIATED_TOKEN_PROGRAM_ID, SYSTEM_PROGRAM_ID, derive_associated_token_address as ata,
 };
 
-const CAPABILITIES_KNOWN_MASK: u32 = (1 << 3) - 1;
-const MAX_REBALANCE_DRIFT_BPS: u16 = 200;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VaultPolicyUpdate {
-    pub max_open_positions: u16,
-    pub max_rebalance_drift_bps: u16,
-    pub min_main_liquidity_bps: u16,
-}
+const CAPABILITIES_KNOWN_MASK: u32 = (1 << 4) - 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultGovernanceUpdate {
@@ -31,7 +23,6 @@ pub enum VaultGovernanceUpdate {
         value: u32,
         mask: u32,
     },
-    Policy(VaultPolicyUpdate),
     GovernanceAuthority(Pubkey),
     /// Next term of the second leg; apply with [`VaultManager::apply_second_leg`].
     SecondLeg(Pubkey),
@@ -44,7 +35,6 @@ pub enum VaultGovernanceUpdateKind {
     Fees = 1,
     HwmReset = 2,
     Capabilities = 3,
-    Policy = 4,
     GovernanceAuthority = 5,
     SecondLeg = 6,
 }
@@ -57,7 +47,6 @@ impl VaultGovernanceUpdate {
             Self::Fees { .. } => VaultGovernanceUpdateKind::Fees,
             Self::HwmReset(_) => VaultGovernanceUpdateKind::HwmReset,
             Self::Capabilities { .. } => VaultGovernanceUpdateKind::Capabilities,
-            Self::Policy(_) => VaultGovernanceUpdateKind::Policy,
             Self::GovernanceAuthority(_) => VaultGovernanceUpdateKind::GovernanceAuthority,
             Self::SecondLeg(_) => VaultGovernanceUpdateKind::SecondLeg,
         }
@@ -88,20 +77,6 @@ impl VaultGovernanceUpdate {
                 }
                 payload[..4].copy_from_slice(&value.to_le_bytes());
                 payload[4..8].copy_from_slice(&mask.to_le_bytes());
-            }
-            Self::Policy(policy) => {
-                if policy.max_open_positions == 0
-                    || policy.max_rebalance_drift_bps == 0
-                    || policy.max_rebalance_drift_bps > MAX_REBALANCE_DRIFT_BPS
-                    || policy.min_main_liquidity_bps > 10_000
-                {
-                    return Err(VaultChainError::InvalidInput(
-                        "vault policy requires positions > 0, drift in 1..=200 bps and liquidity <= 10000 bps",
-                    ));
-                }
-                payload[..2].copy_from_slice(&policy.max_open_positions.to_le_bytes());
-                payload[2..4].copy_from_slice(&policy.max_rebalance_drift_bps.to_le_bytes());
-                payload[4..6].copy_from_slice(&policy.min_main_liquidity_bps.to_le_bytes());
             }
             Self::GovernanceAuthority(key) | Self::SecondLeg(key) => {
                 if key == Pubkey::default() {
@@ -153,7 +128,6 @@ impl VaultManager {
             VaultIx::ApplyVaultUpdate,
             vec![
                 AccountMeta::new(self.addresses.vault, false),
-                AccountMeta::new(self.addresses.policy, false),
                 AccountMeta::new(self.pending_update(kind), false),
                 AccountMeta::new(proposal_payer, false),
             ],
@@ -169,7 +143,7 @@ impl VaultManager {
                 ));
             };
             let mut equity = self.process_equity(price_section).accounts;
-            equity.drain(1..4);
+            equity.drain(1..2);
             ix.accounts.extend(equity);
         }
         Ok(ix)
@@ -199,7 +173,6 @@ impl VaultManager {
         let a = &self.addresses;
         let mut accounts = vec![
             AccountMeta::new(a.vault, false),
-            AccountMeta::new(a.policy, false),
             AccountMeta::new(self.pending_update(kind), false),
             AccountMeta::new(proposal_payer, false),
             AccountMeta::new(args.actor, true),
@@ -237,51 +210,29 @@ impl VaultManager {
         )
     }
 
-    pub fn rotate_delegate(
+    /// Names the primary delegate and its rights; empty permissions disable it.
+    pub fn set_delegate(
         &self,
-        new_delegate: Pubkey,
+        delegate: Pubkey,
         permissions: VaultDelegatePermissions,
-        expires_at: u64,
     ) -> Result<Instruction, VaultChainError> {
         let bits = permissions.bits();
-        if new_delegate == Pubkey::default()
-            || bits == 0
-            || bits & !VaultDelegatePermissions::KNOWN_MASK != 0
-        {
+        if delegate == Pubkey::default() || bits & !VaultDelegatePermissions::KNOWN_MASK != 0 {
             return Err(VaultChainError::InvalidInput(
-                "new delegate must be non-zero and have known permissions",
+                "delegate must be non-zero with known permission bits",
             ));
         }
-        let vault = &self.addresses.vault;
-        let new_account = pda::vault_delegate(&self.args.program_id, vault, &new_delegate).0;
-        let mut args = Vec::with_capacity(44);
-        args.extend_from_slice(new_delegate.as_ref());
-        args.extend_from_slice(&bits.to_le_bytes());
-        args.extend_from_slice(&expires_at.to_le_bytes());
+        let mut args = [0u8; 36];
+        args[..32].copy_from_slice(delegate.as_ref());
+        args[32..].copy_from_slice(&bits.to_le_bytes());
         Ok(self.instruction(
-            VaultIx::RotateVaultDelegate,
+            VaultIx::SetVaultDelegate,
             vec![
-                AccountMeta::new(self.args.actor, true),
-                AccountMeta::new(*vault, false),
-                AccountMeta::new(self.addresses.delegate, false),
-                AccountMeta::new(new_account, false),
-                AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+                AccountMeta::new_readonly(self.args.actor, true),
+                AccountMeta::new(self.addresses.vault, false),
             ],
             &args,
         ))
-    }
-
-    #[must_use]
-    pub fn disable_delegate(&self) -> Instruction {
-        self.instruction(
-            VaultIx::DisableVaultDelegate,
-            vec![
-                AccountMeta::new_readonly(self.args.actor, true),
-                AccountMeta::new_readonly(self.addresses.vault, false),
-                AccountMeta::new(self.addresses.delegate, false),
-            ],
-            &[],
-        )
     }
 
     pub(super) fn pending_update(&self, kind: VaultGovernanceUpdateKind) -> Pubkey {

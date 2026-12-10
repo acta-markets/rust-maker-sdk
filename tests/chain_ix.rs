@@ -6,6 +6,7 @@ use acta_maker_sdk::chain::ix::{
     build_maker_withdraw_ixs, build_update_quote_signing_ixs, build_withdraw_position_funds_ixs,
     maker_pda_with_program_id,
 };
+use acta_maker_sdk::terms::PositionType;
 use solana_pubkey::Pubkey;
 
 fn test_pubkey(seed: u8) -> Pubkey {
@@ -105,7 +106,7 @@ fn fund_position_invalid_type() {
         holder: test_pubkey(2),
         position_pda: test_pubkey(3),
         market_pda: test_pubkey(4),
-        position_type: 99,
+        position_type: PositionType::Structure,
         underlying_mint: test_pubkey(5),
         quote_mint: test_pubkey(6),
         underlying_token_program_id: token_program(),
@@ -114,7 +115,10 @@ fn fund_position_invalid_type() {
     };
 
     let err = build_fund_position_ixs(&program_id, &args, test_pubkey(10)).unwrap_err();
-    assert!(matches!(err, ChainIxError::InvalidPositionType(99)));
+    assert!(matches!(
+        err,
+        ChainIxError::InvalidPositionType(PositionType::Structure)
+    ));
 }
 
 #[test]
@@ -126,7 +130,7 @@ fn fund_position_covered_call_uses_quote_mint() {
         holder: test_pubkey(2),
         position_pda: test_pubkey(3),
         market_pda: test_pubkey(4),
-        position_type: 0,
+        position_type: PositionType::CoveredCall,
         underlying_mint,
         quote_mint,
         underlying_token_program_id: token_program(),
@@ -149,7 +153,7 @@ fn withdraw_position_funds_mirrors_the_deposit_accounts() {
         holder: test_pubkey(2),
         position_pda: test_pubkey(3),
         market_pda: test_pubkey(4),
-        position_type: 0,
+        position_type: PositionType::CoveredCall,
         underlying_mint: test_pubkey(5),
         quote_mint: test_pubkey(6),
         underlying_token_program_id: token_program(),
@@ -242,7 +246,7 @@ fn position_role_builders_and_events_keep_their_pre_rename_bytes() {
             holder: test_pubkey(2),
             position_pda: test_pubkey(3),
             market_pda: test_pubkey(4),
-            position_type: 0,
+            position_type: PositionType::CoveredCall,
             underlying_mint: test_pubkey(5),
             quote_mint: test_pubkey(6),
             underlying_token_program_id: token_program(),
@@ -257,17 +261,17 @@ fn position_role_builders_and_events_keep_their_pre_rename_bytes() {
         "2f8549c38dd312c6feba9e0c02f8256cecdce1fcfaf9be107ada6829aef4aeef"
     );
 
-    let mut settle = vec![65, 67, 84, 65, 2, 79];
+    let mut settle = vec![65, 67, 84, 65, 3, 79];
     for byte in [5u8, 6, 7, 8, 9] {
         settle.extend_from_slice(&[byte; 32]);
     }
     settle.extend_from_slice(&[4, 0]);
     settle.extend_from_slice(&7u64.to_le_bytes());
     settle.extend_from_slice(&8u64.to_le_bytes());
-    let Some(acta_maker_sdk::chain::events::PositionEvent::SpreadSettled(event)) =
+    let Some(acta_maker_sdk::chain::events::PositionEvent::StructureSettled(event)) =
         acta_maker_sdk::chain::events::decode_position_event(&settle).unwrap()
     else {
-        panic!("not a SettleSpread");
+        panic!("not a SettleStructure");
     };
     assert_eq!(
         (

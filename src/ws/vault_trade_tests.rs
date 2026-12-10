@@ -1,22 +1,20 @@
 use crate::wire::encode_base58;
-use std::str::FromStr;
 
 use solana_account::Account;
-use solana_message::AddressLookupTableAccount;
 use solana_pubkey::Pubkey;
 
 use super::*;
-use crate::chain::vault::spread_tests::{compile_with_tables, served_sale};
+use crate::chain::vault::structure_tests::{
+    compile_with_tables, fixture_key as key, fixture_manager as manager, fixture_num as num,
+    fixture_table, served_sale,
+};
 use crate::chain::vault::{
     ComputeBudgetBounds, Counterparty, VaultAccount, VaultIntentError, VaultManager,
-    VaultManagerArgs, VaultOpenIntent, VaultOpenTerms, VaultSpreadTerms, VaultTradeTerms,
-    verify_vault_open,
+    VaultOpenIntent, VaultTradeTerms, verify_vault_open,
 };
 use crate::chain::{ChainClient, ChainError, MarketInfo, maker_pda_with_program_id};
-use crate::spreads::{SpreadError, SpreadType};
-use crate::types::{
-    Nonce, OptionTerms, Price, Quantity, QuoteExpiry, Strike, TakerSide, TimeoutSeconds,
-};
+use crate::terms::{ChainTerms, Leg, LegKind, Payer, SignedPrice, Terms};
+use crate::types::{Nonce, Quantity, QuoteExpiry, TimeoutSeconds};
 use crate::ws::types::{
     Delivery, QuoteReceivedMessage, ServerError, SponsoredTxToSignData,
     SubmitSignedSponsoredTxData, SwapSubmitData,
@@ -37,36 +35,8 @@ fn sale_case() -> serde_json::Value {
     cases.into_iter().next().unwrap()
 }
 
-fn key(value: &serde_json::Value) -> Pubkey {
-    Pubkey::from_str(value.as_str().unwrap()).unwrap()
-}
-
-fn num(value: &serde_json::Value) -> u64 {
-    value.as_u64().unwrap()
-}
-
 fn writer(case: &serde_json::Value) -> VaultManager {
     manager(case, "writer")
-}
-
-fn manager(case: &serde_json::Value, field: &str) -> VaultManager {
-    let vault = &case[field];
-    VaultManager::new(VaultManagerArgs {
-        program_id: key(&case["program_id"]),
-        vault_id: hex::decode(vault["vault_id"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap(),
-        actor: key(&vault["actor"]),
-        delegate_authority: key(&vault["delegate_authority"]),
-        main_mint: key(&vault["main_mint"]),
-        second_mint: key(&vault["second_mint"]),
-        share_mint: key(&vault["share_mint"]),
-        main_token_program: key(&vault["main_token_program"]),
-        second_token_program: key(&vault["second_token_program"]),
-        second_leg_generation: 0,
-    })
-    .unwrap()
 }
 
 fn account(owner: Pubkey, data: Vec<u8>) -> Account {
@@ -95,19 +65,6 @@ fn global_config_account(program: Pubkey, hot_authority: Pubkey) -> (Pubkey, Acc
     (address, account(program, data))
 }
 
-fn fixture_table(case: &serde_json::Value) -> AddressLookupTableAccount {
-    let table = &case["served"]["lookup_table"];
-    AddressLookupTableAccount {
-        key: key(&table["key"]),
-        addresses: table["addresses"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(key)
-            .collect(),
-    }
-}
-
 /// The fixture's chain: its maker account, checked GlobalConfig, and lookup table.
 fn chain(case: &serde_json::Value) -> ChainClient {
     let program = key(&case["program_id"]);
@@ -129,15 +86,26 @@ fn chain(case: &serde_json::Value) -> ChainClient {
     )
 }
 
+/// The fixture's option: written (taker sells, negative price) or bought.
+fn option(case: &serde_json::Value, ratio: i8) -> Terms {
+    let p = &case["position"];
+    let kind = if p["is_put"].as_bool().unwrap() {
+        LegKind::Put
+    } else {
+        LegKind::Call
+    };
+    Terms::physical(&[Leg::new(kind, num(&p["strike"]), ratio)]).unwrap()
+}
+
 fn sale(case: &serde_json::Value, window: Duration) -> VaultTrade {
     let p = &case["position"];
     VaultTrade {
-        side: TakerSide::Sell,
         market_pda: key(&p["market"]),
         market: MarketInfo {
+            seeds: crate::chain::MarketSeeds::Expiry,
             settlement_price: 0,
             expiry_ts: num(&p["expiry_ts"]),
-            is_put: p["is_put"].as_bool().unwrap(),
+            position_types: 0b1111,
             is_finalized: false,
             underlying_mint: key(&p["underlying_mint"]),
             quote_mint: key(&p["quote_mint"]),
@@ -146,9 +114,7 @@ fn sale(case: &serde_json::Value, window: Duration) -> VaultTrade {
             underlying_decimals: crate::types::Decimals::new(9),
             quote_decimals: crate::types::Decimals::new(6),
         },
-        terms: OptionTerms::CoveredCall {
-            strike: Strike::new(num(&p["strike"])),
-        },
+        terms: option(case, -1),
         quantity: Quantity::new(num(&p["quantity"])),
         rfq_timeout: TimeoutSeconds::new(20),
         window,
@@ -156,21 +122,19 @@ fn sale(case: &serde_json::Value, window: Duration) -> VaultTrade {
     }
 }
 
-fn quote(case: &serde_json::Value, rfq_id: Uuid, price: u64, side: TakerSide) -> ServerMessage {
+/// A quote on the fixture's option: a positive price buys it, a negative one writes it.
+fn quote(case: &serde_json::Value, rfq_id: Uuid, price: i64) -> ServerMessage {
     let p = &case["position"];
     ServerMessage::QuoteReceived(QuoteReceivedMessage {
         rfq_id,
-        terms: OptionTerms::CoveredCall {
-            strike: Strike::new(num(&p["strike"])),
-        },
-        side,
+        terms: option(case, if price > 0 { 1 } else { -1 }),
         maker_owner: crate::Address32::from_base58(case["maker_owner"].as_str().unwrap())
             .expect("valid fixture"),
-        price: Price::new(price),
+        price: SignedPrice(price),
         valid_until: QuoteExpiry::from_unix_seconds(num(&p["valid_until"])),
         nonce: Nonce::new(num(&p["nonce"])),
         order_id: OrderId::from_hex(p["order_id"].as_str().unwrap()).unwrap(),
-        net_price: Price::new(price),
+        net_price: SignedPrice(price),
     })
 }
 
@@ -200,7 +164,7 @@ impl TradeDesk for Desk {
 
     async fn take(&mut self, quote: &QuoteReceivedMessage) -> Result<bool, DeskError> {
         self.hook("take").await;
-        Ok(quote.price.value() >= self.min_price)
+        Ok(quote.price.0.unsigned_abs() >= self.min_price)
     }
 
     fn accepting(&mut self, _quote: &QuoteReceivedMessage) -> Result<(), DeskError> {
@@ -278,18 +242,19 @@ async fn serve_sale(
     let created = serde_json::json!({
         "type": "RfqCreated",
         "data": {"rfq_id": rfq_id, "rfq_version": 1, "terms": rfq.terms,
-            "side": rfq.side, "request_id": rfq.request_id,
-            "expires_at": 1, "created_at": 1, "order_options": []},
+            "request_id": rfq.request_id,
+            "expires_at": 1, "created_at": 1, "order_options": {"type": "exact"}},
     });
     socket
         .send(Message::Text(created.to_string().into()))
         .await
         .expect("send RfqCreated");
     accept_command(socket, rfq.request_id).await;
-    let price = num(&case["position"]["price"]);
-    send_server(socket, quote(case, Uuid::new_v4(), price, rfq.side)).await;
-    send_server(socket, quote(case, rfq_id, price - 1, rfq.side)).await;
-    send_server(socket, quote(case, rfq_id, price, rfq.side)).await;
+    let sign = if rfq.terms.legs()[0].ratio > 0 { 1 } else { -1 };
+    let price = sign * num(&case["position"]["price"]) as i64;
+    send_server(socket, quote(case, Uuid::new_v4(), price)).await;
+    send_server(socket, quote(case, rfq_id, price - sign)).await;
+    send_server(socket, quote(case, rfq_id, price)).await;
     let ClientMessage::AcceptQuote(accept) = receive_client(socket).await else {
         panic!("expected AcceptQuote");
     };
@@ -317,7 +282,10 @@ async fn serve_sale(
                     order_id: accept.order_id,
                     order_version: crate::types::OrderVersion::new(2),
                     state: crate::ws::types::OrderState::Failed {
-                        reason: "signature timeout".into(),
+                        reason: crate::ws::types::OrderFailure {
+                            kind: crate::ws::types::OrderFailureKind::SignatureTimeout,
+                            message: "signature timeout".into(),
+                        },
                     },
                 }),
             )
@@ -334,7 +302,7 @@ async fn serve_sale(
                 socket,
                 rfq_update(crate::ws::types::RfqState::Closed {
                     reason: crate::types::RfqCloseReason::Expired,
-                    winner: crate::ws::types::RfqWinner::None,
+                    winner: None,
                     at: std::time::SystemTime::now(),
                 }),
             )
@@ -521,7 +489,7 @@ async fn trade_rfq_ends_with_the_servers_reason_when_the_accepted_order_falls_th
     peer.await.expect("peer");
 
     assert!(
-        matches!(&outcomes[0], Err(TradeError::OrderFailed(reason)) if reason == "signature timeout"),
+        matches!(&outcomes[0], Err(TradeError::OrderFailed(reason)) if reason.kind == crate::ws::types::OrderFailureKind::SignatureTimeout),
         "{:?}",
         outcomes[0]
     );
@@ -728,8 +696,8 @@ async fn a_stalled_desk_times_out_before_anything_is_signed() {
         let created = serde_json::json!({
             "type": "RfqCreated",
             "data": {"rfq_id": Uuid::from_u128(9), "rfq_version": 1, "terms": rfq.terms,
-                "side": rfq.side, "request_id": rfq.request_id,
-                "expires_at": 1, "created_at": 1, "order_options": []},
+                "request_id": rfq.request_id,
+                "expires_at": 1, "created_at": 1, "order_options": {"type": "exact"}},
         });
         socket
             .send(Message::Text(created.to_string().into()))
@@ -738,7 +706,7 @@ async fn a_stalled_desk_times_out_before_anything_is_signed() {
         let price = num(&peer_case["position"]["price"]);
         send_server(
             &mut socket,
-            quote(&peer_case, Uuid::from_u128(9), price, TakerSide::Sell),
+            quote(&peer_case, Uuid::from_u128(9), -(price as i64)),
         )
         .await;
         let _ = serve_sale(&mut socket, &peer_case, Ending::Served).await;
@@ -780,31 +748,35 @@ async fn a_stalled_desk_times_out_before_anything_is_signed() {
 
 const SPREAD_QUOTE_SIGNER: [u8; 32] = [21; 32];
 
+/// A call or put spread the taker sells: the holder's legs negated.
+fn sold_spread(put: bool, lower: u64, upper: u64) -> Terms {
+    let legs = if put {
+        [
+            Leg::new(LegKind::Put, lower, 1),
+            Leg::new(LegKind::Put, upper, -1),
+        ]
+    } else {
+        [
+            Leg::new(LegKind::Call, lower, -1),
+            Leg::new(LegKind::Call, upper, 1),
+        ]
+    };
+    Terms::cash(&legs).unwrap()
+}
+
 /// A spread on the fixture sale's pair and expiry, K2 four premiums above K1.
 fn spread_sale(case: &serde_json::Value, put: bool) -> VaultTrade {
     let p = &case["position"];
-    let lower_strike = Strike::new(num(&p["strike"]));
-    let upper_strike = Strike::new(num(&p["strike"]) + 4 * num(&p["price"]));
+    let lower_strike = num(&p["strike"]);
+    let upper_strike = num(&p["strike"]) + 4 * num(&p["price"]);
     let mut sale = sale(case, Duration::from_secs(5));
-    sale.market.is_put = put;
     sale.market_pda = crate::quote::market_pda(
         &key(&case["program_id"]),
         &key(&p["underlying_mint"]),
         &key(&p["quote_mint"]),
         num(&p["expiry_ts"]),
-        put,
     );
-    sale.terms = if put {
-        OptionTerms::PutSpread {
-            lower_strike,
-            upper_strike,
-        }
-    } else {
-        OptionTerms::CallSpread {
-            lower_strike,
-            upper_strike,
-        }
-    };
+    sale.terms = sold_spread(put, lower_strike, upper_strike);
     sale
 }
 
@@ -818,20 +790,18 @@ fn spread_quote(
     let mut quote = QuoteReceivedMessage {
         rfq_id,
         terms: sale.terms,
-        side: TakerSide::Sell,
         maker_owner: crate::Address32::from_base58(case["maker_owner"].as_str().unwrap())
             .expect("valid fixture"),
-        price: Price::new(num(&p["price"])),
+        price: SignedPrice(-(num(&p["price"]) as i64)),
         valid_until: QuoteExpiry::from_unix_seconds(num(&p["valid_until"])),
         nonce: Nonce::new(num(&p["nonce"])),
         order_id: OrderId::new([0; 32]),
-        net_price: Price::new(num(&p["price"])),
+        net_price: SignedPrice(-(num(&p["price"]) as i64)),
     };
-    let VaultOpenTerms::Spread(terms) = sale.signed_terms(&quote).unwrap() else {
-        panic!("spread sale signs spread terms");
-    };
+    let terms = sale.signed_terms(&quote).unwrap();
+    assert!(terms.terms.position_type().has_legs());
     let open = writer(case)
-        .open_spread_as_writer(key(&case["keeper"]), key(&case["maker_owner"]), &terms)
+        .open_position_as_writer(key(&case["keeper"]), key(&case["maker_owner"]), &terms)
         .unwrap();
     quote.order_id = OrderId::new(open.order_id);
     (quote, open)
@@ -841,31 +811,25 @@ fn spread_quote(
 fn vault_sale_signs_both_spread_strikes_and_the_single_option_strike() {
     let case = sale_case();
     let p = &case["position"];
-    for (put, kind) in [
-        (false, SpreadType::CallSpread),
-        (true, SpreadType::PutSpread),
-    ] {
+    for put in [false, true] {
         let sale = spread_sale(&case, put);
         let (quote, _) = spread_quote(&case, &sale, Uuid::nil());
         assert_eq!(
             sale.signed_terms(&quote).unwrap(),
-            VaultOpenTerms::Spread(VaultSpreadTerms {
+            VaultTradeTerms {
                 underlying_mint: key(&p["underlying_mint"]),
                 quote_mint: key(&p["quote_mint"]),
                 expiry_ts: num(&p["expiry_ts"]),
-                kind,
-                side: TakerSide::Sell,
-                lower_strike: num(&p["strike"]),
-                upper_strike: num(&p["strike"]) + 4 * num(&p["price"]),
+                terms: ChainTerms::cash(&sale.terms.negate(), Payer::Holder).unwrap(),
+                taker_is_holder: false,
                 quantity: num(&p["quantity"]),
                 price: num(&p["price"]),
                 valid_until: num(&p["valid_until"]),
                 nonce: num(&p["nonce"]),
-            })
+            }
         );
     }
-    let ServerMessage::QuoteReceived(quote) =
-        quote(&case, Uuid::nil(), num(&p["price"]), TakerSide::Sell)
+    let ServerMessage::QuoteReceived(quote) = quote(&case, Uuid::nil(), -(num(&p["price"]) as i64))
     else {
         panic!("quote");
     };
@@ -873,18 +837,17 @@ fn vault_sale_signs_both_spread_strikes_and_the_single_option_strike() {
         sale(&case, Duration::from_secs(1))
             .signed_terms(&quote)
             .unwrap(),
-        VaultOpenTerms::Physical(VaultTradeTerms {
+        VaultTradeTerms {
             underlying_mint: key(&p["underlying_mint"]),
             quote_mint: key(&p["quote_mint"]),
             expiry_ts: num(&p["expiry_ts"]),
-            is_put: false,
-            side: TakerSide::Sell,
-            strike: num(&p["strike"]),
+            terms: ChainTerms::physical(false, num(&p["strike"])),
+            taker_is_holder: false,
             quantity: num(&p["quantity"]),
             price: num(&p["price"]),
             valid_until: num(&p["valid_until"]),
             nonce: num(&p["nonce"]),
-        })
+        }
     );
 }
 
@@ -939,12 +902,12 @@ async fn sell_rfq_sells_call_and_put_spreads_and_refuses_a_tampered_one() {
             let ClientMessage::RfqRequest(rfq) = receive_client(&mut socket).await else {
                 panic!("expected RfqRequest");
             };
-            assert_eq!((rfq.terms, rfq.side), (quote.terms, TakerSide::Sell));
+            assert_eq!(rfq.terms, quote.terms);
             let created = serde_json::json!({
                 "type": "RfqCreated",
                 "data": {"rfq_id": quote.rfq_id, "rfq_version": 1, "terms": rfq.terms,
-                    "side": rfq.side, "request_id": rfq.request_id,
-                    "expires_at": 1, "created_at": 1, "order_options": []},
+                    "request_id": rfq.request_id,
+                    "expires_at": 1, "created_at": 1, "order_options": {"type": "exact"}},
             });
             socket
                 .send(Message::Text(created.to_string().into()))
@@ -1010,48 +973,6 @@ async fn sell_rfq_sells_call_and_put_spreads_and_refuses_a_tampered_one() {
         events: Vec::new(),
         stall: None,
     };
-
-    // Refused before anything is sent: a put product on a call market, and K1 >= K2 or K1 = 0.
-    let call = &rounds[0].0;
-    let OptionTerms::CallSpread {
-        lower_strike,
-        upper_strike,
-    } = call.terms
-    else {
-        panic!("call spread");
-    };
-    let put_on_call = VaultTrade {
-        terms: OptionTerms::PutSpread {
-            lower_strike,
-            upper_strike,
-        },
-        ..call.clone()
-    };
-    assert!(matches!(
-        client
-            .trade_rfq(&chain, &put_on_call, epoch, &Ungated, &mut desk())
-            .await,
-        Err(TradeError::Market)
-    ));
-    for (lower_strike, upper_strike) in [
-        (upper_strike, lower_strike),
-        (lower_strike, lower_strike),
-        (Strike::new(0), upper_strike),
-    ] {
-        let invalid = VaultTrade {
-            terms: OptionTerms::CallSpread {
-                lower_strike,
-                upper_strike,
-            },
-            ..call.clone()
-        };
-        assert!(matches!(
-            client
-                .trade_rfq(&chain, &invalid, epoch, &Ungated, &mut desk())
-                .await,
-            Err(TradeError::Spread(SpreadError::InvalidStrikes))
-        ));
-    }
 
     let mut outcomes = Vec::new();
     for (sale, _, _) in &rounds {
@@ -1127,7 +1048,7 @@ async fn trade_rfq_buys_from_a_maker_and_signs_the_served_purchase() {
         stall: None,
     };
     let purchase = VaultTrade {
-        side: TakerSide::Buy,
+        terms: option(&case, 1),
         ..sale(&case, Duration::from_secs(5))
     };
     let outcome = client
@@ -1166,7 +1087,7 @@ async fn trade_rfq_refuses_a_side_the_operator_may_not_take() {
         stall: None,
     };
     let purchase = VaultTrade {
-        side: TakerSide::Buy,
+        terms: option(&case, 1),
         ..sale(&case, Duration::from_secs(1))
     };
     let outcome = client

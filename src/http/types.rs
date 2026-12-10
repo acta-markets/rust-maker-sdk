@@ -10,7 +10,7 @@ use crate::ws::types::{MarketInfo, TokenInfo};
 
 /// The capital instruction the vault's state requires next; deposit-window timing is the operator's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum NextCapitalStep {
     None,
     /// A staged swap must unstage before equity or cycle finalization.
@@ -52,8 +52,9 @@ pub struct Vault {
     /// `normal`, `frozen`, `emergency_unwind`, `withdraw_only` or `closing`.
     pub safety: String,
     pub capabilities: u32,
-    #[serde_as(as = "UnixSeconds")]
-    pub active_expiry_ts: SystemTime,
+    /// `null` while no cycle is open.
+    #[serde_as(as = "Option<UnixSeconds>", no_default)]
+    pub active_expiry_ts: Option<SystemTime>,
     pub open_positions: u64,
     #[serde_as(as = "DisplayFromStr")]
     pub total_shares: u64,
@@ -78,24 +79,34 @@ pub struct Vault {
     pub share_price_hwm: u64,
     #[serde_as(as = "UnixSeconds")]
     pub last_hwm_update_at: SystemTime,
-    #[serde_as(as = "UnixSeconds")]
-    pub last_hwm_reset_at: SystemTime,
+    /// `null` until governance first resets the high-water mark.
+    #[serde_as(as = "Option<UnixSeconds>", no_default)]
+    pub last_hwm_reset_at: Option<SystemTime>,
     #[serde_as(as = "UnixSeconds")]
     pub last_settlement_at: SystemTime,
-    pub capacity: VaultCapacity,
+    /// Deposit cap in main atoms; `0` = no cap.
+    #[serde_as(as = "DisplayFromStr")]
+    pub cap_limit: u64,
     pub capital_fallback_delay_seconds: u64,
     pub next_capital_step: NextCapitalStep,
-    pub deposit_window: DepositWindow,
-    pub balances: VaultBalances,
-
-    pub staging: VaultStaging,
+    /// `null` until the operator first sets a deposit window.
+    #[serde_as(as = "Option<UnixSeconds>", no_default)]
+    pub deposit_window_set_at: Option<SystemTime>,
+    /// `null` until the balance watcher observes the vault accounts.
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub balances: Option<VaultBalances>,
+    /// `null` while nothing is staged.
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub staging: Option<VaultStaging>,
     /// The next stage carries `staged_generation + 1`.
     pub staged_generation: u64,
-    pub policy: VaultPolicy,
     pub projection: ProjectionCursor,
-    pub tvl_usd: VaultTvl,
+    /// `null` while the main mint has no USD price.
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub tvl_usd: Option<VaultTvl>,
     pub stats: VaultStatsState,
-    pub metadata: VaultMetadataState,
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub metadata: Option<VaultMetadata>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,141 +131,71 @@ pub struct VaultMetadata {
 
     #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
     pub logo_url: Option<String>,
-    pub listing: VaultListing,
+    /// `null` when Earn does not feature the vault.
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub featured: Option<VaultFeatured>,
 }
 
-/// Whether Earn features the vault; lower `rank` first.
+/// Earn features the vault; lower `rank` first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum VaultListing {
-    Unlisted {},
-    Featured { rank: u32, estimate: AprEstimate },
+pub struct VaultFeatured {
+    pub rank: u32,
+    /// An APR assumption shown until the vault has its own returns; never a live result.
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub estimate: Option<AprEstimate>,
 }
 
-/// An APR assumption shown until the vault has its own returns; never a live result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum AprEstimate {
-    None {},
-    Estimated {
-        staking_apr_bps: u32,
-        premium_apr_bps: u32,
-    },
+pub struct AprEstimate {
+    pub staking_apr_bps: u32,
+    pub premium_apr_bps: u32,
 }
 
 /// Leg balance moved into a vault ATA of another mint, pending return to a leg.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum VaultStaging {
-    None {},
-    Staged {
-        mint: Address32,
-        from_leg: VaultLeg,
-        #[serde_as(as = "DisplayFromStr")]
-        amount: u64,
-        #[serde_as(as = "UnixSeconds")]
-        staged_at: SystemTime,
-        /// The open slot's generation; an unstage names it.
-        generation: u64,
-    },
-}
-
-#[serde_as]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum DepositWindow {
-    Unset {},
-    Set {
-        #[serde_as(as = "UnixSeconds")]
-        set_at: SystemTime,
-    },
+pub struct VaultStaging {
+    pub mint: Address32,
+    pub from_leg: VaultLeg,
+    #[serde_as(as = "DisplayFromStr")]
+    pub amount: u64,
+    #[serde_as(as = "UnixSeconds")]
+    pub staged_at: SystemTime,
+    /// The open slot's generation; an unstage names it.
+    pub generation: u64,
 }
 
 /// Live SPL balances of the vault accounts, from the backend's balance watcher.
 #[serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum VaultBalances {
-    Unobserved {},
-    Observed {
-        #[serde_as(as = "DisplayFromStr")]
-        main: u64,
-        #[serde_as(as = "DisplayFromStr")]
-        second: u64,
-        #[serde_as(as = "DisplayFromStr")]
-        live_share_supply: u64,
-        #[serde_as(as = "DisplayFromStr")]
-        manager_stake_shares: u64,
-        #[serde_as(as = "UnixSeconds")]
-        observed_at: SystemTime,
-        slot: u64,
-    },
+pub struct VaultBalances {
+    #[serde_as(as = "DisplayFromStr")]
+    pub main: u64,
+    #[serde_as(as = "DisplayFromStr")]
+    pub second: u64,
+    #[serde_as(as = "DisplayFromStr")]
+    pub live_share_supply: u64,
+    #[serde_as(as = "DisplayFromStr")]
+    pub manager_stake_shares: u64,
+    #[serde_as(as = "UnixSeconds")]
+    pub observed_at: SystemTime,
+    pub slot: u64,
 }
 
 /// `equity` at the main mint's USD oracle price, 1e9 scale.
 #[serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum VaultTvl {
-    Unpriced {},
-    Priced {
-        #[serde_as(as = "DisplayFromStr")]
-        value_1e9: u128,
-        #[serde_as(as = "UnixSeconds")]
-        price_published_at: SystemTime,
-    },
-}
-
-/// A derived amount the server could not compute (missing decimals, price or overflow).
-#[serde_as]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Atoms<T>
-where
-    T: std::fmt::Display + std::str::FromStr,
-    <T as std::str::FromStr>::Err: std::fmt::Display,
-{
-    Unavailable {},
-    Available {
-        #[serde_as(as = "DisplayFromStr")]
-        atoms: T,
-    },
-}
-
-impl<T> Atoms<T>
-where
-    T: std::fmt::Display + std::str::FromStr,
-    <T as std::str::FromStr>::Err: std::fmt::Display,
-{
-    pub fn available(self) -> Option<T> {
-        match self {
-            Self::Unavailable {} => None,
-            Self::Available { atoms } => Some(atoms),
-        }
-    }
-}
-
-/// A metric over a window the vault's history does not cover yet.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Metric<T> {
-    InsufficientHistory {},
-    Available { value: T },
-}
-
-/// A historical fact the projection did not record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Transaction {
-    Unknown {},
-    Known { signature: String },
+pub struct VaultTvl {
+    #[serde_as(as = "DisplayFromStr")]
+    pub value_1e9: u128,
+    #[serde_as(as = "UnixSeconds")]
+    pub price_published_at: SystemTime,
 }
 
 /// Indexed statistics; `behind` while they are for an older capital generation.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum VaultStatsState {
     NotIndexed {},
     Behind {
@@ -266,40 +207,23 @@ pub enum VaultStatsState {
         created_at: SystemTime,
         #[serde_as(as = "UnixSeconds")]
         computed_at: SystemTime,
-        generation: VaultGeneration,
+        /// `null` until the generation's first checkpoint is indexed.
+        #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+        generation: Option<VaultGeneration>,
     },
 }
 
-/// The current capital generation; `none` until its first checkpoint is indexed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum VaultGeneration {
-    None {},
-    Covered {
-        started: GenerationStart,
-        premium: Vec<VaultPremium>,
-        fees: VaultFees,
-        depositors: u64,
-        performance: Box<VaultPerformance>,
-    },
-}
-
+/// The current capital generation.
 #[serde_as]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum GenerationStart {
-    NoCheckpoint {},
-    At {
-        #[serde_as(as = "UnixSeconds")]
-        at: SystemTime,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum VaultMetadataState {
-    None {},
-    Set(VaultMetadata),
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VaultGeneration {
+    /// `null` when the generation has no checkpoint yet.
+    #[serde_as(as = "Option<UnixSeconds>", no_default)]
+    pub started_at: Option<SystemTime>,
+    pub premium: Vec<VaultPremium>,
+    pub fees: VaultFees,
+    pub depositors: u64,
+    pub performance: Box<VaultPerformance>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,13 +234,6 @@ pub enum TokenProgramKind {
     Token2022,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VaultPolicy {
-    pub max_open_positions: u16,
-    pub max_rebalance_drift_bps: u16,
-    pub min_main_liquidity_bps: u16,
-}
-
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectionCursor {
@@ -325,20 +242,6 @@ pub struct ProjectionCursor {
     pub transaction_index: u32,
     pub signature: String,
     pub event_index: u32,
-}
-
-/// A zero on-chain cap means the vault accepts deposits without a limit.
-#[serde_as]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum VaultCapacity {
-    Unlimited {},
-    Limited {
-        #[serde_as(as = "DisplayFromStr")]
-        cap_limit: u64,
-        #[serde_as(as = "DisplayFromStr")]
-        remaining: u64,
-    },
 }
 
 /// Net premium per quote mint, in quote atoms, for the current cycle and generation.
@@ -354,8 +257,9 @@ pub struct VaultPremium {
 pub struct PremiumFlow {
     #[serde_as(as = "DisplayFromStr")]
     pub received: u128,
-    /// `unavailable` when a holder leg's market lacks decimals or its open price.
-    pub paid: Atoms<u128>,
+    /// Protocol fee included.
+    #[serde_as(as = "DisplayFromStr")]
+    pub paid: u128,
 }
 
 /// Generation totals in main atoms.
@@ -370,41 +274,53 @@ pub struct VaultFees {
     pub realized_fee_value: u128,
 }
 
+/// Metrics are `null` while the vault's history does not cover their window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VaultPerformance {
     pub returns: VaultReturns,
-    pub apy_30d: Metric<f64>,
-    pub apy_90d: Metric<f64>,
-    pub max_drawdown_pct: Metric<f64>,
-    pub worst_cycle_return_pct: Metric<f64>,
-    pub losing_cycles: Metric<u64>,
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub apy_30d: Option<f64>,
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub apy_90d: Option<f64>,
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub max_drawdown_pct: Option<f64>,
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub worst_cycle_return_pct: Option<f64>,
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub losing_cycles: Option<u64>,
     pub cycles_completed: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VaultReturns {
-    #[serde(rename = "7d")]
-    pub d7: WindowReturn,
-    #[serde(rename = "30d")]
-    pub d30: WindowReturn,
-    #[serde(rename = "90d")]
-    pub d90: WindowReturn,
-    pub all: WindowReturn,
+    #[serde(
+        rename = "7d",
+        deserialize_with = "crate::wire::deserialize_required_option"
+    )]
+    pub d7: Option<WindowReturn>,
+    #[serde(
+        rename = "30d",
+        deserialize_with = "crate::wire::deserialize_required_option"
+    )]
+    pub d30: Option<WindowReturn>,
+    #[serde(
+        rename = "90d",
+        deserialize_with = "crate::wire::deserialize_required_option"
+    )]
+    pub d90: Option<WindowReturn>,
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub all: Option<WindowReturn>,
 }
 
 /// Net-of-fee booked share price return between two checkpoint times.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum WindowReturn {
-    InsufficientHistory {},
-    Available {
-        return_pct: f64,
-        #[serde_as(as = "UnixSeconds")]
-        window_start_at: SystemTime,
-        #[serde_as(as = "UnixSeconds")]
-        window_end_at: SystemTime,
-    },
+pub struct WindowReturn {
+    pub return_pct: f64,
+    #[serde_as(as = "UnixSeconds")]
+    pub window_start_at: SystemTime,
+    #[serde_as(as = "UnixSeconds")]
+    pub window_end_at: SystemTime,
 }
 
 /// Public `/api/v1/vaults/{pda}/positions` row.
@@ -416,50 +332,47 @@ pub struct VaultPosition {
     pub order_id: String,
     pub role: VaultPositionRole,
     pub market_pda: Address32,
-    pub position_type: VaultPositionType,
-    /// The lower strike for spreads.
-    #[serde_as(as = "DisplayFromStr")]
-    pub strike: u64,
-    pub product: VaultPositionProduct,
+    /// The vault's legs.
+    pub terms: crate::terms::Terms,
+    /// What the vault locked at open.
+    pub collateral: crate::ws::types::Collateral,
     #[serde_as(as = "DisplayFromStr")]
     pub quantity: u64,
-    #[serde_as(as = "DisplayFromStr")]
-    pub net_premium: u64,
+    /// Quote atoms the vault paid at open (protocol fee included) or, negative, received.
+    pub premium_atoms: crate::SignedAtoms,
     pub counterparty_owner: Address32,
-    /// Base units of the funding mint; `unavailable` when the funding was not recorded.
-    pub funded_amount: Atoms<u64>,
+    /// Base units of the funding mint; `null` when the funding was not recorded.
+    #[serde_as(as = "Option<DisplayFromStr>", no_default)]
+    pub funded_amount: Option<u64>,
     pub status: VaultPositionStatus,
     pub close: PositionClose,
     #[serde_as(as = "UnixSeconds")]
     pub created_at: SystemTime,
     #[serde_as(as = "UnixSeconds")]
     pub acquired_at: SystemTime,
-    pub transaction: Transaction,
+    /// `null` when the projection did not record the transaction.
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub transaction_signature: Option<String>,
 }
 
 #[serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum PositionClose {
     Open {},
-    Closed {
+    /// An unfunded in-the-money option after the fixing: the writer is paid as if exercised,
+    /// the holder receives nothing.
+    Liquidated {
         #[serde_as(as = "UnixSeconds")]
         closed_at: SystemTime,
-        is_otm: bool,
+        settlement_price: crate::types::ids::Price,
+        received: crate::ws::types::Received,
     },
-}
-
-/// Physical CC/CSP, or a cash spread with its upper strike and the quote atoms it reserves.
-#[serde_as]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum VaultPositionProduct {
-    Physical {},
-    Spread {
-        #[serde_as(as = "DisplayFromStr")]
-        upper_strike: u64,
-        #[serde_as(as = "DisplayFromStr")]
-        collateral: u64,
+    /// The fixing and what the vault received at settlement.
+    Settled {
+        #[serde_as(as = "UnixSeconds")]
+        closed_at: SystemTime,
+        settlement: crate::ws::types::PositionSettlement,
     },
 }
 
@@ -468,16 +381,6 @@ pub enum VaultPositionProduct {
 pub enum VaultPositionRole {
     Writer,
     Holder,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VaultPositionType {
-    CoveredCall,
-    CashSecuredPut,
-    CallSpread,
-    PutSpread,
-    CashPut,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -509,58 +412,59 @@ pub struct VaultExposure {
 pub struct VaultExposurePosition {
     pub position_pda: Address32,
     pub market_pda: Address32,
-    pub position_type: VaultPositionType,
+    /// The vault's legs.
+    pub terms: crate::terms::Terms,
     pub role: VaultPositionRole,
     pub status: VaultPositionStatus,
-    #[serde_as(as = "DisplayFromStr")]
-    pub strike: u64,
     #[serde_as(as = "DisplayFromStr")]
     pub quantity: u64,
     #[serde_as(as = "UnixSeconds")]
     pub expiry_ts: SystemTime,
     pub underlying_mint: Address32,
     pub quote_mint: Address32,
-    pub decimals: ExposureDecimals,
-    pub spot: ExposureSpot,
-    pub moneyness: Moneyness,
-    pub intrinsic: Atoms<i128>,
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub decimals: Option<ExposureDecimals>,
+    /// `null` while the oracle cache has no price.
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub spot: Option<ExposureSpot>,
+    /// Physical positions against a priced spot; `null` for spreads.
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub moneyness: Option<Moneyness>,
+    #[serde_as(as = "Option<DisplayFromStr>", no_default)]
+    pub intrinsic: Option<i128>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ExposureDecimals {
-    Unknown {},
-    Known { underlying: u8, quote: u8 },
+pub struct ExposureDecimals {
+    pub underlying: u8,
+    pub quote: u8,
 }
 
 /// Underlying price in quote, 1e9 scale, from the oracle cache.
 #[serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ExposureSpot {
-    Unpriced {},
-    Priced {
-        #[serde_as(as = "DisplayFromStr")]
-        price: u64,
-        #[serde_as(as = "UnixSeconds")]
-        published_at: SystemTime,
-    },
+pub struct ExposureSpot {
+    #[serde_as(as = "DisplayFromStr")]
+    pub price: u64,
+    #[serde_as(as = "UnixSeconds")]
+    pub published_at: SystemTime,
 }
 
-/// Physical positions against a priced spot; spreads have none.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Moneyness {
-    Unavailable {},
-    Available { distance_pct: f64, itm: bool },
+pub struct Moneyness {
+    pub distance_pct: f64,
+    pub itm: bool,
 }
 
-/// `unavailable` when any position of the quote mint lacks the value.
+/// `null` when any position of the quote mint lacks the value.
+#[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultExposureTotal {
     pub quote_mint: Address32,
-    pub notional_at_strike: Atoms<u128>,
-    pub outstanding_intrinsic: Atoms<i128>,
+    #[serde_as(as = "Option<DisplayFromStr>", no_default)]
+    pub notional_at_strike: Option<u128>,
+    #[serde_as(as = "Option<DisplayFromStr>", no_default)]
+    pub outstanding_intrinsic: Option<i128>,
 }
 
 /// Public `/api/v1/vaults/{pda}/cycles` row.
@@ -568,7 +472,9 @@ pub struct VaultExposureTotal {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VaultCycle {
     pub cycle_number: u64,
-    pub capital_generation: CycleGeneration,
+    /// `null` for cycles recorded before generations were tracked.
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub capital_generation: Option<u64>,
     #[serde_as(as = "UnixSeconds")]
     pub expiry_ts: SystemTime,
     #[serde_as(as = "UnixSeconds")]
@@ -586,18 +492,9 @@ pub struct VaultCycle {
     pub management_fee_assessed: u128,
 }
 
-/// `unknown` for cycles recorded before generations were tracked.
-#[serde_as]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CycleGeneration {
-    Unknown {},
-    Known { generation: u64 },
-}
-
 #[serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum CycleState {
     Running {},
     /// Equity is computed at the boundary; the cycle is not finalized yet.
@@ -606,7 +503,8 @@ pub enum CycleState {
         share_price_end: u64,
         #[serde_as(as = "DisplayFromStr")]
         equity_end: u64,
-        return_pct: CycleReturn,
+        #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+        return_pct: Option<f64>,
     },
     Finished {
         #[serde_as(as = "UnixSeconds")]
@@ -615,16 +513,10 @@ pub enum CycleState {
         share_price_end: u64,
         #[serde_as(as = "DisplayFromStr")]
         equity_end: u64,
-        /// `unavailable` when the start share price is zero.
-        return_pct: CycleReturn,
+        /// `null` when the start share price is zero.
+        #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+        return_pct: Option<f64>,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CycleReturn {
-    Unavailable {},
-    Available { value: f64 },
 }
 
 /// Public `/api/v1/vaults/{pda}/deposit-requests` row.
@@ -636,7 +528,8 @@ pub struct VaultDepositRequest {
     pub amount: u64,
     #[serde_as(as = "UnixSeconds")]
     pub created_at: SystemTime,
-    pub transaction: Transaction,
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub transaction_signature: Option<String>,
 }
 
 /// Public `/api/v1/vaults/{pda}/withdraw-requests` row.
@@ -648,7 +541,8 @@ pub struct VaultWithdrawRequest {
     pub shares: u64,
     #[serde_as(as = "UnixSeconds")]
     pub created_at: SystemTime,
-    pub transaction: Transaction,
+    #[serde(deserialize_with = "crate::wire::deserialize_required_option")]
+    pub transaction_signature: Option<String>,
 }
 
 /// `/api/v1/vaults/{pda}/obligations` at one `projection_version`.
@@ -717,7 +611,6 @@ pub enum VaultUpdateKind {
     Fees,
     HwmReset,
     Capabilities,
-    Policy,
     GovernanceAuthority,
     SecondLeg,
 }
@@ -737,11 +630,11 @@ pub struct VaultSwapRecord {
     pub amount_out: u64,
     #[serde_as(as = "UnixSeconds")]
     pub created_at: SystemTime,
-    pub transaction: Transaction,
+    pub transaction_signature: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum VaultSwapRecordKind {
     Rebalance {
         direction: crate::types::VaultSwapDirection,
@@ -814,14 +707,6 @@ pub(super) struct TokensResponse {
     pub(super) tokens: Vec<TokenInfo>,
 }
 
-/// A configured count bound.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CountLimit {
-    Unlimited {},
-    Limited { value: u64 },
-}
-
 /// Public `/api/v1/venue`: limits the server validates against.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Venue {
@@ -832,8 +717,10 @@ pub struct Venue {
     pub min_rfq_timeout_seconds: u32,
     pub max_rfq_timeout_seconds: u32,
     pub signature_timeout_seconds: u64,
-    pub max_quotes_per_rfq: CountLimit,
-    pub max_active_rfqs_per_taker: CountLimit,
+    /// `0` = unlimited.
+    pub max_quotes_per_rfq: u64,
+    /// `0` = unlimited.
+    pub max_active_rfqs_per_taker: u64,
     pub pre_expiry_cutoff_seconds: u64,
     /// Largest `limit` any paged request accepts.
     pub max_page_size: u32,

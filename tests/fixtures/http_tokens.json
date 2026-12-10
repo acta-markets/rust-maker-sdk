@@ -28,9 +28,7 @@
       "protocol_fees": {
         "type": "not_quote_token"
       },
-      "display": {
-        "type": "unset"
-      }
+      "display": null
     },
     {
       "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
@@ -54,7 +52,6 @@
         "volume_bps": 10
       },
       "display": {
-        "type": "described",
         "name": "USD Coin",
         "logo_url": "https://acta.example/tokens/usdc.svg",
         "asset_class": "crypto",

@@ -1,3 +1,4 @@
+use crate::terms::PositionType;
 #[cfg(feature = "chain-rpc")]
 use std::collections::BTreeMap;
 
@@ -38,25 +39,23 @@ pub struct MakerSnapshot {
 
 impl PositionSnapshot {
     pub fn settlement_token(&self) -> PremiumToken {
-        match self.position.terms.position_type() {
-            crate::PositionType::CoveredCall
-            | crate::PositionType::CallSpread
-            | crate::PositionType::PutSpread
-            | crate::PositionType::CashPut => PremiumToken {
-                mint: self.market.quote_mint,
-                token_program: self.market.quote_token_program_id,
-            },
-            crate::PositionType::CashSecuredPut => PremiumToken {
+        if self.position.terms.position_type() == PositionType::CashSecuredPut {
+            PremiumToken {
                 mint: self.market.underlying_mint,
                 token_program: self.market.underlying_token_program_id,
-            },
+            }
+        } else {
+            PremiumToken {
+                mint: self.market.quote_mint,
+                token_program: self.market.quote_token_program_id,
+            }
         }
     }
 
     pub fn required_settlement(&self) -> Result<u64, ChainError> {
         super::settlement::required_settlement(
-            self.position.terms.to_chain().position_type().into(),
-            self.position.terms.strike().value(),
+            self.position.terms.position_type(),
+            self.position.terms.strike(),
             self.position.quantity.value(),
             self.market.quote_decimals.value(),
             self.market.underlying_decimals.value(),
@@ -100,7 +99,7 @@ impl PositionSnapshot {
         maker_owner: Pubkey,
         create_atas: bool,
     ) -> Result<ix::FundPositionIxArgs, ChainError> {
-        if self.position.side.is_taker_buy() {
+        if self.position.taker_is_holder {
             return Err(ChainError::TakerBuyUnsupported);
         }
         if self.market_address != self.position.market_pda {
@@ -109,19 +108,14 @@ impl PositionSnapshot {
         if self.position.holder != maker_owner {
             return Err(ChainError::Identity("maker owner"));
         }
-        if self.market.is_put
-            != matches!(
-                self.position.terms.position_type(),
-                crate::PositionType::CashSecuredPut
-            )
-        {
+        if self.position.terms.position_type().has_legs() {
             return Err(ChainError::InvalidAccountData);
         }
         Ok(ix::FundPositionIxArgs {
             holder: maker_owner,
             position_pda: self.address,
             market_pda: self.position.market_pda,
-            position_type: self.position.terms.to_chain().position_type().into(),
+            position_type: self.position.terms.position_type(),
             underlying_mint: self.market.underlying_mint,
             quote_mint: self.market.quote_mint,
             underlying_token_program_id: self.market.underlying_token_program_id,

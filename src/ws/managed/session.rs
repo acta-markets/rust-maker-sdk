@@ -12,6 +12,7 @@ use crate::ws::types::{ClientMessage, ServerMessage, VaultAuthSuccessData};
 
 use super::desired_subscriptions::DesiredSubscriptions;
 use super::reconnect_window::wait_reconnect_window;
+use super::tokens::TokenBook;
 use super::tracker::AwaitTracker;
 use super::writer::{self, LaneFull};
 use super::{
@@ -115,6 +116,7 @@ struct InboundPublisher<'a> {
     tx: &'a broadcast::Sender<InboundItem>,
     connection_epoch: u64,
     sequence: &'a mut u64,
+    tokens: &'a TokenBook,
 }
 
 struct SessionRuntime<'a, 'inbound> {
@@ -131,6 +133,9 @@ struct SessionRuntime<'a, 'inbound> {
 impl InboundPublisher<'_> {
     fn publish(&mut self, message: ServerMessage) -> Arc<ServerMessage> {
         *self.sequence = self.sequence.wrapping_add(1);
+        if let ServerMessage::Tokens(page) = &message {
+            self.tokens.observe(&page.tokens);
+        }
         let message = Arc::new(message);
         let inbound = ManagedInbound {
             connection_epoch: self.connection_epoch,
@@ -154,6 +159,7 @@ pub(super) struct HandleInputs {
     pub(super) gap_rx: mpsc::UnboundedReceiver<()>,
     /// Set while a socket is open; shared with the panic handler.
     pub(super) connection_open: Arc<AtomicBool>,
+    pub(super) tokens: Arc<TokenBook>,
 }
 
 /// Emit `Disconnected` exactly once for the connection that just ended.
@@ -185,6 +191,7 @@ pub(super) async fn run_managed_ws(
         mut cancel_rx,
         mut gap_rx,
         connection_open,
+        tokens,
     } = inputs;
     let mut tracker = AwaitTracker::new(config.max_pending_awaits);
     let mut subscriptions = DesiredSubscriptions::from_initial(config.initial_subscribe.as_ref());
@@ -213,6 +220,7 @@ pub(super) async fn run_managed_ws(
                     tx: &messages_tx,
                     connection_epoch,
                     sequence: &mut inbound_sequence,
+                    tokens: &tokens,
                 };
                 transition_state(
                     &state_tx,

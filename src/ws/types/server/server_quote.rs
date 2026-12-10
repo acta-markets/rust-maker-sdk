@@ -2,10 +2,10 @@ use crate::Address32;
 use crate::types::unix_time::UnixSeconds;
 use std::time::SystemTime;
 
-use crate::types::ids::{Nonce, OptionTerms, OrderId, Price, Quantity, RfqVersion};
+use crate::terms::{SignedPrice, Terms};
+use crate::types::ids::{Nonce, OrderId, Quantity, RfqVersion};
 use crate::types::{
     QuoteExpiry, QuoteExpiryReason, QuoteLockedReason, RfqAvailableAgainReason, RfqCloseReason,
-    TakerSide,
 };
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
@@ -20,10 +20,9 @@ use crate::types::errors::CapError;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
 pub enum QuoteRejectReason {
-    ProductNotAllowed,
-    SpreadInvalidStrikes,
-    SpreadTickViolation,
-    SpreadPremiumInvalid,
+    PackageNotAllowed,
+    PackageInvalidStrikes,
+    PackagePremiumInvalid,
     QuoteIdentityMismatch,
     Unauthorized,
     InvalidStrike,
@@ -55,14 +54,15 @@ pub enum QuoteRejectReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuoteReceivedMessage {
     pub rfq_id: Uuid,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
+    pub terms: Terms,
     pub maker_owner: Address32,
-    pub price: Price,
+    /// Per package unit: positive, the taker pays.
+    pub price: SignedPrice,
     pub valid_until: QuoteExpiry,
     pub nonce: Nonce,
     pub order_id: OrderId,
-    pub net_price: Price,
+    /// The taker's side after the protocol fee, signed like `price`; display only.
+    pub net_price: SignedPrice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,18 +90,25 @@ pub enum QuoteState {
     Live {
         rfq_version: RfqVersion,
         is_best: bool,
-        best_price: crate::ws::types::common::QuotedPrice,
+        #[serde(deserialize_with = "crate::ws::types::common::deserialize_required_nullable")]
+        best_price: Option<SignedPrice>,
     },
     /// The order ended; quote again with a fresh order to stay in the RFQ.
     RefreshRequested {
         rfq_version: RfqVersion,
-        terms: OptionTerms,
-        side: TakerSide,
+        terms: Terms,
         min_valid_until: QuoteExpiry,
         reason: QuoteExpiryReason,
     },
     Selected(QuoteSelection),
     Filled(QuoteFill),
+    /// An accumulator quote, instead of `filled`: the positions its bid opened so far and
+    /// `filled` of its quantity, sent on every change; `filled` only grows and `closed` is final.
+    Distributed {
+        positions: Vec<crate::ws::types::DistributedPosition>,
+        filled: Quantity,
+        closed: bool,
+    },
     Rejected {
         reason: QuoteRejectReason,
         message: String,
@@ -128,10 +135,15 @@ pub enum QuoteState {
 }
 
 impl QuoteState {
-    /// No further update can follow for this order.
+    /// No further update can follow for this order. `rejected` refuses one submission, not the
+    /// order: `QuoteOutcomeTracker` ends a pending order on it.
     #[must_use]
     pub const fn is_terminal(&self) -> bool {
-        !matches!(self, Self::Live { .. } | Self::Selected(_))
+        match self {
+            Self::Live { .. } | Self::Selected(_) | Self::Rejected { .. } => false,
+            Self::Distributed { closed, .. } => *closed,
+            _ => true,
+        }
     }
 }
 
@@ -141,10 +153,9 @@ impl QuoteState {
 pub struct QuoteSelection {
     pub rfq_version: RfqVersion,
     pub taker_owner: Address32,
-    pub price: Price,
+    pub price: SignedPrice,
     pub quantity: Quantity,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
+    pub terms: Terms,
     #[serde_as(as = "UnixSeconds")]
     pub signature_deadline_at: SystemTime,
 }
@@ -155,13 +166,26 @@ pub struct QuoteSelection {
 pub struct QuoteFill {
     pub rfq_version: RfqVersion,
     pub market_pda: Address32,
-    pub terms: OptionTerms,
-    pub side: TakerSide,
+    pub terms: Terms,
     pub taker_owner: Address32,
-    pub price: Price,
+    pub price: SignedPrice,
     pub quantity: Quantity,
     pub position_pda: Address32,
     pub transaction_signature: String,
     #[serde_as(as = "UnixSeconds")]
     pub filled_at: SystemTime,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rejected_submission_does_not_end_the_order_by_itself() {
+        let rejected = QuoteState::Rejected {
+            reason: QuoteRejectReason::DuplicateOrderId,
+            message: String::new(),
+        };
+        assert!(!rejected.is_terminal());
+    }
 }

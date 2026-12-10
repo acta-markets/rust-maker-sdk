@@ -20,7 +20,7 @@ use crate::types::{
 };
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
-use strum::IntoStaticStr;
+use strum::{IntoStaticStr, VariantNames as _};
 use uuid::Uuid;
 
 use super::common::WsChannel;
@@ -89,6 +89,18 @@ pub enum ServerMessage {
     ReferenceChanged(ReferenceChangedData),
     SwapStatus(SwapStatusMessage),
     SwapSettled(SwapSettledMessage),
+    /// A frame `type` this SDK version does not know.
+    #[serde(skip)]
+    Unknown(UnknownFrame),
+}
+
+/// A frame of a `type` added after this SDK version; `data` is its raw payload.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct UnknownFrame {
+    #[serde(rename = "type")]
+    pub frame_type: String,
+    #[serde(default)]
+    pub data: serde_json::Value,
 }
 
 /// Whether a rejected submission can have reached the keeper pipeline.
@@ -122,7 +134,17 @@ pub struct MyReferralInfoData {
     pub total_invited: u64,
     pub invited_this_period: u64,
     pub max_invites_per_period: u32,
-    pub next_slot_frees_in_seconds: u64,
+    pub next_slot: InviteSlot,
+}
+
+/// Whether the period has an invite left, when its oldest invite frees one, or that a zero
+/// limit allows none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum InviteSlot {
+    Available {},
+    FreesIn { seconds: u64 },
+    None {},
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +196,8 @@ pub enum ServerError {
     #[error("{state}")]
     InvalidState { state: RfqStateError },
 
+    /// Your own quote is the one the RFQ is locked on and may still fill; your other quotes on
+    /// the RFQ were cancelled, each with its own `cancelled` update.
     #[error("Cannot cancel quote: {reason}")]
     QuoteLocked { reason: QuoteLockedReason },
 
@@ -210,7 +234,7 @@ pub enum ServerError {
     #[error("Oracle price not ready for underlying oracle")]
     OraclePriceNotReady,
 
-    #[error("Position type must be 'covered_call' or 'cash_secured_put'")]
+    #[error("The market does not open this position type")]
     InvalidPositionType,
 
     #[error("Invalid market pubkey: {pubkey}")]
@@ -306,25 +330,17 @@ pub struct WsRateLimits {
     /// The per-category limits below reject only the message, with `rate_limited`.
     pub rfqs: RateLimit,
     pub queries: RateLimit,
-    /// Once a maker or Vault operator authenticates, this replaces all limits above.
-    pub liquidity_provider: ProviderRateLimit,
+    /// Once a maker or Vault operator authenticates, this one bucket replaces all limits above;
+    /// `null` where the endpoint has no liquidity-provider sessions.
+    #[serde(deserialize_with = "crate::ws::types::common::deserialize_required_nullable")]
+    pub liquidity_provider: Option<RateLimit>,
 }
 
-/// A token bucket: `burst` messages at once, refilled at `per_second`.
+/// A token bucket: `burst` messages at once, refilled at `per_second`; `0` = unlimited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum RateLimit {
-    Unlimited,
-    Bucket { per_second: u32, burst: u32 },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ProviderRateLimit {
-    /// This endpoint has no liquidity-provider sessions.
-    NotApplicable,
-    /// One bucket for every message, rejecting the message with `rate_limited`.
-    Shared { per_second: u32, burst: u32 },
+pub struct RateLimit {
+    pub per_second: u32,
+    pub burst: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -405,14 +421,21 @@ impl ServerMessage {
             | Self::StatsUpdate(_)
             | Self::Pong(_)
             | Self::Error(_)
-            | Self::RequireInvite => None,
+            | Self::RequireInvite
+            | Self::Unknown(_) => None,
         }
     }
 }
 
-/// Parse a server frame. The wire is closed: an unknown type or code is an error.
+/// Parse a server frame. Unknown fields are ignored and an unknown `type` is
+/// [`ServerMessage::Unknown`]; an unknown variant or code inside a known frame is an error.
 pub fn parse_server_message(text: &str) -> Result<ServerMessage, serde_json::Error> {
-    serde_json::from_str(text)
+    serde_json::from_str(text).or_else(|error| match serde_json::from_str::<UnknownFrame>(text) {
+        Ok(frame) if !ServerMessage::VARIANTS.contains(&frame.frame_type.as_str()) => {
+            Ok(ServerMessage::Unknown(frame))
+        }
+        _ => Err(error),
+    })
 }
 
 /// The one answer to a command that carried a `request_id`.

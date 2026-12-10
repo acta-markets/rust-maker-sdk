@@ -2,8 +2,9 @@ use std::collections::HashSet;
 
 use uuid::Uuid;
 
+use crate::Address32;
 use crate::ws::types::{
-    AddChannelsData, AddMintsData, RemoveMintsData, ServerMessage, SubscribeData,
+    AddChannelsData, AddMintsData, MintScope, RemoveMintsData, ServerMessage, SubscribeData,
     SubscriptionChange, SubscriptionsMessage, UnsubscribeData, WsChannel,
 };
 
@@ -16,12 +17,40 @@ pub(super) struct DesiredSubscriptions {
     pending: Option<PendingSubscriptionChange>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct SubscriptionSet {
-    products: Option<crate::ProductSet>,
+    shapes: Option<crate::ShapeSet>,
     channels: HashSet<WsChannel>,
-    underlying_mints: HashSet<crate::Address32>,
-    quote_mints: HashSet<crate::Address32>,
+    underlying_mints: MintScope,
+    quote_mints: MintScope,
+}
+
+impl Default for SubscriptionSet {
+    fn default() -> Self {
+        Self {
+            shapes: None,
+            channels: HashSet::new(),
+            underlying_mints: MintScope::All {},
+            quote_mints: MintScope::All {},
+        }
+    }
+}
+
+fn add_mints(scope: &mut MintScope, added: &[Address32]) {
+    if let MintScope::Only { mints } = scope {
+        for mint in added {
+            if !mints.contains(mint) {
+                mints.push(*mint);
+            }
+        }
+    }
+}
+
+/// Dropping from `all` is refused by the server, so `all` stays as it is.
+fn remove_mints(scope: &mut MintScope, removed: &[Address32]) {
+    if let MintScope::Only { mints } = scope {
+        mints.retain(|mint| !removed.contains(mint));
+    }
 }
 
 #[derive(Debug)]
@@ -120,8 +149,8 @@ impl DesiredSubscriptions {
     }
 
     /// Build the canonical recovery sequence from the server's current state.
-    /// `Subscribe` always carries both mint scopes, including explicit empty
-    /// lists, so it replaces stale scopes rather than replaying mutations.
+    /// `Subscribe` always carries both mint scopes, so it replaces stale scopes
+    /// rather than replaying mutations.
     #[must_use]
     pub(super) fn recovery(&self, actual: &SubscriptionsMessage) -> SubscriptionRecovery {
         let extra_channels = actual
@@ -136,12 +165,12 @@ impl DesiredSubscriptions {
         });
         SubscriptionRecovery {
             unsubscribe,
-            subscribe: self.current.products.map(|products| SubscribeData {
-                products,
+            subscribe: self.current.shapes.map(|shapes| SubscribeData {
+                shapes,
                 request_id: Uuid::new_v4(),
                 channels: self.current.channels.iter().copied().collect(),
-                underlying_mints: self.current.underlying_mints.iter().cloned().collect(),
-                quote_mints: self.current.quote_mints.iter().cloned().collect(),
+                underlying_mints: self.current.underlying_mints.clone(),
+                quote_mints: self.current.quote_mints.clone(),
             }),
         }
     }
@@ -149,25 +178,20 @@ impl DesiredSubscriptions {
 
 impl SubscriptionSet {
     fn apply_subscribe(&mut self, data: &SubscribeData) {
-        self.products = Some(data.products);
+        self.shapes = Some(data.shapes);
         self.channels.extend(data.channels.iter().copied());
-        self.underlying_mints = normalized(&data.underlying_mints);
-        self.quote_mints = normalized(&data.quote_mints);
+        self.underlying_mints = data.underlying_mints.clone();
+        self.quote_mints = data.quote_mints.clone();
     }
 
     fn add_mints(&mut self, data: &AddMintsData) {
-        self.underlying_mints
-            .extend(normalized(&data.underlying_mints));
-        self.quote_mints.extend(normalized(&data.quote_mints));
+        add_mints(&mut self.underlying_mints, &data.underlying_mints);
+        add_mints(&mut self.quote_mints, &data.quote_mints);
     }
 
     fn remove_mints(&mut self, data: &RemoveMintsData) {
-        for mint in normalized(&data.underlying_mints) {
-            self.underlying_mints.remove(&mint);
-        }
-        for mint in normalized(&data.quote_mints) {
-            self.quote_mints.remove(&mint);
-        }
+        remove_mints(&mut self.underlying_mints, &data.underlying_mints);
+        remove_mints(&mut self.quote_mints, &data.quote_mints);
     }
 
     fn add_channels(&mut self, data: &AddChannelsData) {
@@ -181,10 +205,6 @@ impl SubscriptionSet {
     }
 }
 
-fn normalized(mints: &[crate::Address32]) -> HashSet<crate::Address32> {
-    mints.iter().copied().collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,11 +212,25 @@ mod tests {
 
     fn initial() -> SubscribeData {
         SubscribeData {
-            products: crate::ProductSet::ALL,
+            shapes: crate::ShapeSet::ALL,
             request_id: Uuid::new_v4(),
             channels: vec![WsChannel::Rfqs],
-            underlying_mints: vec![crate::Address32::new([52; 32])],
-            quote_mints: vec![crate::Address32::new([99; 32])],
+            underlying_mints: MintScope::Only {
+                mints: vec![crate::Address32::new([52; 32])],
+            },
+            quote_mints: MintScope::Only {
+                mints: vec![crate::Address32::new([99; 32])],
+            },
+        }
+    }
+
+    fn actual(mints: MintScope) -> SubscriptionsMessage {
+        SubscriptionsMessage {
+            next_cursor: None,
+            request_id: Uuid::new_v4(),
+            channels: Vec::new(),
+            underlying_mints: mints.clone(),
+            quote_mints: mints,
         }
     }
 
@@ -221,13 +255,7 @@ mod tests {
             ),
         ));
 
-        let recovery = desired.recovery(&SubscriptionsMessage {
-            next_cursor: None,
-            request_id: Uuid::new_v4(),
-            channels: Vec::new(),
-            underlying_mints: vec![],
-            quote_mints: vec![],
-        });
+        let recovery = desired.recovery(&actual(MintScope::All {}));
         assert!(!desired.has_pending());
         assert_eq!(
             recovery.subscribe.as_ref().unwrap().channels,
@@ -245,29 +273,60 @@ mod tests {
         }));
         desired.connection_lost();
 
-        let recovery = desired.recovery(&SubscriptionsMessage {
-            next_cursor: None,
+        let recovery = desired.recovery(&actual(MintScope::Only {
+            mints: vec![crate::Address32::new([160; 32])],
+        }));
+        let none = MintScope::Only { mints: Vec::new() };
+        let subscribe = recovery.subscribe.unwrap();
+        assert_eq!(subscribe.underlying_mints, none);
+        assert_eq!(subscribe.quote_mints, none);
+    }
+
+    #[test]
+    fn adding_mints_to_all_keeps_all_and_removing_from_all_is_left_to_the_server() {
+        let mut desired = DesiredSubscriptions::from_initial(Some(&SubscribeData {
+            underlying_mints: MintScope::All {},
+            quote_mints: MintScope::All {},
+            ..initial()
+        }));
+        let mint = vec![crate::Address32::new([52; 32])];
+        desired.begin(&SubscriptionChange::AddMints(AddMintsData {
             request_id: Uuid::new_v4(),
-            channels: Vec::new(),
-            underlying_mints: vec![crate::Address32::new([160; 32])],
-            quote_mints: vec![crate::Address32::new([160; 32])],
-        });
-        assert_eq!(
-            recovery.subscribe.as_ref().unwrap().underlying_mints,
-            Vec::new()
-        );
-        assert_eq!(recovery.subscribe.as_ref().unwrap().quote_mints, Vec::new());
+            underlying_mints: mint.clone(),
+            quote_mints: mint.clone(),
+        }));
+        let remove = Uuid::new_v4();
+        desired.begin(&SubscriptionChange::RemoveMints(RemoveMintsData {
+            request_id: remove,
+            underlying_mints: mint.clone(),
+            quote_mints: mint,
+        }));
+        desired.resolve(&ServerMessage::Reply(
+            crate::ws::types::ReplyMessage::failed(
+                remove,
+                ServerError::Generic {
+                    code: WsErrorCode::MintNotInScope,
+                    message: "test".to_string(),
+                },
+                crate::ws::types::server::Delivery::NotApplicable,
+            ),
+        ));
+        let subscribe = desired
+            .recovery(&actual(MintScope::All {}))
+            .subscribe
+            .unwrap();
+        assert_eq!(subscribe.underlying_mints, MintScope::All {});
+        assert_eq!(subscribe.quote_mints, MintScope::All {});
     }
 
     #[test]
     fn recovery_removes_only_extra_channels_and_replaces_mint_scopes() {
         let desired = DesiredSubscriptions::from_initial(Some(&initial()));
         let recovery = desired.recovery(&SubscriptionsMessage {
-            next_cursor: None,
-            request_id: Uuid::new_v4(),
             channels: vec![WsChannel::Rfqs, WsChannel::Trades],
-            underlying_mints: vec![crate::Address32::new([99; 32])],
-            quote_mints: vec![crate::Address32::new([197; 32])],
+            ..actual(MintScope::Only {
+                mints: vec![crate::Address32::new([197; 32])],
+            })
         });
 
         let unsubscribe = recovery.unsubscribe.expect("extra channel must be removed");
@@ -278,11 +337,15 @@ mod tests {
         );
         assert_eq!(
             recovery.subscribe.as_ref().unwrap().underlying_mints,
-            vec![crate::Address32::new([52; 32])]
+            MintScope::Only {
+                mints: vec![crate::Address32::new([52; 32])]
+            }
         );
         assert_eq!(
             recovery.subscribe.as_ref().unwrap().quote_mints,
-            vec![crate::Address32::new([99; 32])]
+            MintScope::Only {
+                mints: vec![crate::Address32::new([99; 32])]
+            }
         );
     }
 }

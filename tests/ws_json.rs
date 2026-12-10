@@ -1,7 +1,12 @@
 use acta_maker_sdk::{
-    Decimals, MarketId, Nonce, OptionTerms, OrderId, OrderVersion, PositionType, Price,
-    QuoteExpiry, RfqVersion, Strike, TakerSide,
+    Decimals, Leg, LegKind, MarketId, Nonce, OrderId, OrderVersion, Quantity, QuoteExpiry,
+    RfqVersion, SignedPrice, Strike, TakerSide, Terms,
 };
+
+/// A covered call the taker writes.
+fn cc(strike: u64) -> Terms {
+    Terms::physical(&[Leg::new(LegKind::Call, strike, -1)]).unwrap()
+}
 use proptest::prelude::*;
 
 use acta_maker_sdk::ws::types::*;
@@ -60,7 +65,10 @@ fn order_lifecycle_frames_preserve_reconciliation_rank() {
         4,
         json!({"type": "confirmed", "position_pda": "75NqraLLofiLUpNQg2wUPG6CJpxcaGEZUwuNrnAgvcTP"}),
     );
-    let failed = order(3, json!({"type": "failed", "reason": "local failure"}));
+    let failed = order(
+        3,
+        json!({"type": "failed", "reason": {"type": "signature_timeout", "message": "local failure"}}),
+    );
 
     assert!(matches!(
         confirmed,
@@ -70,8 +78,21 @@ fn order_lifecycle_frames_preserve_reconciliation_rank() {
     assert!(matches!(
         failed,
         ServerMessage::OrderUpdate(data)
-            if data.order_version == OrderVersion::FAILED && data.state.is_terminal()
+            if data.order_version == OrderVersion::FAILED
+                && data.state.is_terminal()
+                && matches!(
+                    &data.state,
+                    OrderState::Failed { reason } if reason.kind == OrderFailureKind::SignatureTimeout
+                )
     ));
+    assert!(
+        serde_json::from_value::<ServerMessage>(json!({"type": "OrderUpdate", "data": {
+            "order_id": "0101010101010101010101010101010101010101010101010101010101010101",
+            "order_version": 3,
+            "state": {"type": "failed", "reason": "local failure"}
+        }}))
+        .is_err()
+    );
 }
 
 #[test]
@@ -117,8 +138,7 @@ fn server_message_parses_cases() {
                     "rfq_id": rfq_id,
                     "quotes": [{
                         "rfq_id": rfq_id,
-                        "terms": {"type": "covered_call", "strike": "1"},
-                        "side": "sell",
+                        "terms": {"settlement": "physical", "legs": [{"kind": "call", "strike": "1", "ratio": -1}]},
                         "maker_owner": "A87ysNWAmmqQHafLSQGbYSLhtcV3BjXctR88EWuSobGP",
                         "price": "2",
                         "valid_until": 3,
@@ -161,7 +181,7 @@ fn server_message_parses_cases() {
                     "state": {
                         "type": "closed",
                         "reason": "expired",
-                        "winner": {"type": "none"},
+                        "winner": null,
                         "at": 123
                     }
                 }
@@ -243,17 +263,15 @@ fn market_descriptors_parses_oracle_pdas() {
             "markets": [
                 {
                     "market_descriptor": {
-                        "chain_id": 0,
                         "program_id": "56sH1MNVmTQrgJkE5jx1n5UywSXwaRCzPk8kbDPJxtg8",
                         "market_pda": "EgEPSuJi5yUcefuRPUj1gokToN9evHXzGi1kmgAqykRo",
                         "underlying_mint": "EpYomzWUx3KVQeXMf1p63PEQY8EzA1L6gveWucfkroxZ",
                         "quote_mint": "9DUKchwovS3ronPfwVUGhkdGCYrYkm3RKiSE9tEhV2e5",
                         "expiry_ts": 1_700_000_000,
-                        "is_put": false,
                         "collateral_mint": "7FgRiCzvuTYaGomveJrMmb457e6dBX8FjY58u5AGim9x",
                         "settlement_mint": "9KxUNNgte8fUJuVzCHef1Haif8MrwS89TNgfcnrdzd5"
                     },
-                    "products": ["covered_call", "cash_secured_put", "call_spread", "put_spread"],
+                    "shapes": {"physical_single": true, "collar": true, "cash": {"type": "legs", "min_legs": 1, "max_legs": 4, "max_ratio": 4}},
                 "underlying_oracle_pda": "4AM1dLXFNGtW2SkY8XTiK8QM7NUgf33pEG2b7jkzzZkt",
                     "quote_oracle_pda": "gq8Lh5pbDsWTke3gEKYw7PpivQCaNPHWpd7UDrN3HUg",
                     "underlying_decimals": 9,
@@ -354,8 +372,6 @@ fn positions_response_requires_request_id() {
 
 #[test]
 fn indicative_prices_response_requires_request_id() {
-    use acta_maker_sdk::PositionType;
-
     let request_id = Uuid::new_v4();
     let msg = ServerMessage::IndicativePrices(IndicativePricesMessage {
         next_cursor: None,
@@ -364,7 +380,7 @@ fn indicative_prices_response_requires_request_id() {
             228, 214, 147, 210, 78, 100, 108, 183, 135, 132, 38, 34, 93, 144, 210, 96, 127, 212,
             14, 46, 124, 130, 244, 207, 130, 70, 178, 204, 62, 13, 236, 184,
         ])),
-        position_type: PositionType::CoveredCall,
+        kind: LegKind::Call,
         side: TakerSide::Sell,
         freshness: acta_maker_sdk::ws::types::server::IndicativeFreshness::NoData,
         strikes: vec![],
@@ -372,7 +388,7 @@ fn indicative_prices_response_requires_request_id() {
     let json = serde_json::to_string(&msg).expect("serialize indicative prices");
     assert!(json.contains("\"request_id\""));
 
-    let missing_request_id = r#"{"type":"IndicativePrices","data":{ "next_cursor": null,"market_pda":"GQHjFXCxFNwgSYmU87k3eu5oCXCtD89WmS3DRzFX3SP9","position_type":"covered_call","freshness":{"type":"no_data"},"strikes":[]}}"#;
+    let missing_request_id = r#"{"type":"IndicativePrices","data":{ "next_cursor": null,"market_pda":"GQHjFXCxFNwgSYmU87k3eu5oCXCtD89WmS3DRzFX3SP9","kind":"call","side":"sell","freshness":{"type":"no_data"},"strikes":[]}}"#;
     let err = serde_json::from_str::<ServerMessage>(missing_request_id)
         .expect_err("request_id must be mandatory");
     assert!(err.to_string().contains("request_id"));
@@ -439,11 +455,23 @@ fn welcome_roundtrip() {
         min_quote_validity_seconds: 100,
         settlement_buffer_seconds: 90,
         rate_limits: acta_maker_sdk::ws::types::WsRateLimits {
-            connection: acta_maker_sdk::ws::types::RateLimit::Unlimited,
-            wallet: acta_maker_sdk::ws::types::RateLimit::Unlimited,
-            rfqs: acta_maker_sdk::ws::types::RateLimit::Unlimited,
-            queries: acta_maker_sdk::ws::types::RateLimit::Unlimited,
-            liquidity_provider: acta_maker_sdk::ws::types::ProviderRateLimit::NotApplicable,
+            connection: acta_maker_sdk::ws::types::RateLimit {
+                per_second: 0,
+                burst: 0,
+            },
+            wallet: acta_maker_sdk::ws::types::RateLimit {
+                per_second: 0,
+                burst: 0,
+            },
+            rfqs: acta_maker_sdk::ws::types::RateLimit {
+                per_second: 0,
+                burst: 0,
+            },
+            queries: acta_maker_sdk::ws::types::RateLimit {
+                per_second: 0,
+                burst: 0,
+            },
+            liquidity_provider: None,
         },
     });
     let json = serde_json::to_string(&msg).unwrap();
@@ -470,7 +498,7 @@ fn quote_acknowledged_roundtrip() {
         state: acta_maker_sdk::ws::types::QuoteState::Live {
             rfq_version: crate::RfqVersion::new(1),
             is_best: true,
-            best_price: acta_maker_sdk::ws::types::QuotedPrice::None,
+            best_price: None,
         },
     });
     let json = serde_json::to_string(&msg).unwrap();
@@ -499,8 +527,7 @@ fn quote_filled_names_its_market() {
             "type": "filled",
             "rfq_version": 4,
             "market_pda": "GQHjFXCxFNwgSYmU87k3eu5oCXCtD89WmS3DRzFX3SP9",
-            "terms": {"type": "cash_secured_put", "strike": "86000000000"},
-            "side": "sell",
+            "terms": {"settlement": "physical", "legs": [{"kind": "put", "strike": "86000000000", "ratio": -1}]},
             "taker_owner": "5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84",
             "price": "50000000",
             "quantity": "3500000000",
@@ -523,9 +550,9 @@ fn quote_filled_names_its_market() {
         acta_maker_sdk::Address32::from_base58("GQHjFXCxFNwgSYmU87k3eu5oCXCtD89WmS3DRzFX3SP9")
             .unwrap()
     );
-    assert_eq!(filled.terms.position_type(), PositionType::CashSecuredPut);
+    assert_eq!(filled.terms.legs()[0].kind, acta_maker_sdk::LegKind::Put);
     assert_eq!(serde_json::to_value(&message).unwrap(), frame);
-    for field in ["market_pda", "terms", "side"] {
+    for field in ["market_pda", "terms"] {
         let mut missing = frame.clone();
         missing["data"]["state"]
             .as_object_mut()
@@ -546,7 +573,6 @@ fn rfq_broadcast_roundtrip() {
     let msg = ServerMessage::RfqBroadcast(RfqBroadcastMessage {
         rfq_id,
         market_descriptor: MarketDescriptor {
-            chain_id: acta_maker_sdk::ChainId::new(0),
             program_id: acta_maker_sdk::Address32::new([61; 32]),
             market_pda: acta_maker_sdk::Address32::from_base58(
                 "GQHjFXCxFNwgSYmU87k3eu5oCXCtD89WmS3DRzFX3SP9",
@@ -555,32 +581,32 @@ fn rfq_broadcast_roundtrip() {
             underlying_mint: acta_maker_sdk::Address32::new([52; 32]),
             quote_mint: acta_maker_sdk::Address32::new([99; 32]),
             expiry_ts: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
-            is_put: false,
-            collateral_mint: acta_maker_sdk::Address32::new([85; 32]),
-            settlement_mint: acta_maker_sdk::Address32::new([167; 32]),
         },
-        terms: OptionTerms::CoveredCall {
-            strike: Strike::new(100),
-        },
-        side: TakerSide::Sell,
+        terms: cc(100),
         quantity: Quantity::new(10),
         expires_at: UNIX_EPOCH + Duration::from_secs(1_700_000_100),
         taker_owner: acta_maker_sdk::Address32::new([60; 32]),
-        sent_at_ms: UNIX_EPOCH + Duration::from_millis(1_700_000_099_250),
-        order_options: vec![OptionTerms::CoveredCall {
-            strike: Strike::new(100),
-        }],
+        deal: acta_maker_sdk::ws::types::RfqDeal::Regular,
+        sent_at: UNIX_EPOCH + Duration::from_secs(1_700_000_099),
+        order_options: OrderOptions::Ladder {
+            strikes: vec![Strike::new(100), Strike::new(110)],
+        },
     });
     let json = serde_json::to_string(&msg).unwrap();
     let parsed: ServerMessage = serde_json::from_str(&json).unwrap();
     match parsed {
         ServerMessage::RfqBroadcast(data) => {
             assert_eq!(data.rfq_id, rfq_id);
-            assert_eq!(data.terms.strike(), Strike::new(100));
-            assert_eq!(data.order_options.len(), 1);
+            assert_eq!(data.terms.legs()[0].strike, Strike::new(100));
             assert_eq!(
-                data.sent_at_ms,
-                UNIX_EPOCH + Duration::from_millis(1_700_000_099_250)
+                data.order_options,
+                OrderOptions::Ladder {
+                    strikes: vec![Strike::new(100), Strike::new(110)]
+                }
+            );
+            assert_eq!(
+                data.sent_at,
+                UNIX_EPOCH + Duration::from_secs(1_700_000_099)
             );
         }
         _ => panic!("expected RfqBroadcast"),
@@ -591,11 +617,11 @@ fn rfq_broadcast_roundtrip() {
 fn rfq_broadcast_requires_sent_at() {
     let raw = r#"{"type":"RfqBroadcast","data":{
         "rfq_id":"6f0a4b6e-0000-4000-8000-000000000001",
-        "market_descriptor":{"chain_id":0,"program_id":"2PEfSGdYo17syw6vewKJceXbKHV481KWjXbo1x6g9E9D","market_pda":"7eaSCSQv2PN6eFnRhv8ozsYN89yoPY7GKZUVa7DSDfqs","underlying_mint":"opdhLMLuFCTUEq3YCwdtgqfuhtMqdkHBsJf6YrHfUFF",
-                  "quote_mint":"Aa8SVbHR7yKKA6Zq2M2Yw9jGvNsZkMD6QKwCCCR7vgeA","expiry_ts":1700000000,"is_put":false,
+        "market_descriptor":{"program_id":"2PEfSGdYo17syw6vewKJceXbKHV481KWjXbo1x6g9E9D","market_pda":"7eaSCSQv2PN6eFnRhv8ozsYN89yoPY7GKZUVa7DSDfqs","underlying_mint":"opdhLMLuFCTUEq3YCwdtgqfuhtMqdkHBsJf6YrHfUFF",
+                  "quote_mint":"Aa8SVbHR7yKKA6Zq2M2Yw9jGvNsZkMD6QKwCCCR7vgeA","expiry_ts":1700000000,
                   "collateral_mint":"48UTVdfmJax7bRvUZK4PwPYFmRz4PPU4PzJez1e26baD","settlement_mint":"HWKURC2rEgX95mP3DiGiGZcSeHYwJCwPMwPPy7TViv4"},
-        "terms":{"type":"covered_call","strike":"100"},"side":"sell","quantity":"10",
-        "expires_at":1700000100,"taker_owner":"GKwe8PT8YLdJiztcH7TpVkf7GVHFtHu4tNW9x5woDp6T","order_options":[]}}"#;
+        "terms":{"settlement":"physical","legs":[{"kind":"call","strike":"100","ratio":-1}]},"quantity":"10",
+        "expires_at":1700000100,"taker_owner":"GKwe8PT8YLdJiztcH7TpVkf7GVHFtHu4tNW9x5woDp6T","order_options":{"type":"exact"}}}"#;
     assert!(parse_server_message(raw).is_err());
 }
 
@@ -631,11 +657,8 @@ fn quote_message_roundtrip() {
     let order_id = OrderId::new([3u8; 32]);
     let msg = ClientMessage::Quote(QuoteMessage {
         rfq_id,
-        terms: OptionTerms::CoveredCall {
-            strike: Strike::new(50),
-        },
-        side: TakerSide::Sell,
-        price: Price::new(100),
+        terms: cc(50),
+        price: SignedPrice(-100),
         valid_until: QuoteExpiry::from_unix_seconds(999),
         nonce: Nonce::new(42),
         order_id,
@@ -646,8 +669,8 @@ fn quote_message_roundtrip() {
     match parsed {
         ClientMessage::Quote(data) => {
             assert_eq!(data.rfq_id, rfq_id);
-            assert_eq!(data.terms.strike(), Strike::new(50));
-            assert_eq!(data.price, Price::new(100));
+            assert_eq!(data.terms.legs()[0].strike, Strike::new(50));
+            assert_eq!(data.price, SignedPrice(-100));
             assert_eq!(data.nonce, Nonce::new(42));
             assert_eq!(data.order_id, order_id);
             assert_eq!(data.signature, "base58sig");
@@ -657,50 +680,7 @@ fn quote_message_roundtrip() {
 }
 
 #[test]
-fn terms_and_side_are_required_and_terms_are_closed_tagged_unions() {
-    let request = json!({
-        "type": "RfqRequest",
-        "data": {
-            "request_id": Uuid::nil(),
-            "market_pda": "GQHjFXCxFNwgSYmU87k3eu5oCXCtD89WmS3DRzFX3SP9",
-            "terms": {
-                "type": "call_spread",
-                "lower_strike": "100",
-                "upper_strike": "120",
-            },
-            "side": "sell",
-            "quantity": "1",
-            "timeout_seconds": 30,
-        }
-    });
-    let parsed = serde_json::from_value::<ClientMessage>(request.clone())
-        .expect("strict spread request parses");
-    assert_eq!(serde_json::to_value(parsed).expect("round trips"), request);
-
-    for field in ["terms", "side"] {
-        let mut missing = request.clone();
-        missing["data"]
-            .as_object_mut()
-            .expect("object")
-            .remove(field);
-        assert!(
-            serde_json::from_value::<ClientMessage>(missing).is_err(),
-            "{field} must be required"
-        );
-    }
-
-    for invalid_terms in [
-        json!({"type": "covered_call", "strike": "100", "upper_strike": "120"}),
-        json!({"type": "call_spread", "strike": "100", "upper_strike": "120"}),
-    ] {
-        let mut invalid = request.clone();
-        invalid["data"]["terms"] = invalid_terms;
-        assert!(serde_json::from_value::<ClientMessage>(invalid).is_err());
-    }
-}
-
-#[test]
-fn check_quote_and_quote_received_carry_strict_terms_side_and_net_price() {
+fn check_quote_and_quote_received_carry_strict_terms_and_net_price() {
     let check = json!({
         "type": "CheckQuote",
         "data": {
@@ -708,12 +688,7 @@ fn check_quote_and_quote_received_carry_strict_terms_side_and_net_price() {
             "market_pda": "GQHjFXCxFNwgSYmU87k3eu5oCXCtD89WmS3DRzFX3SP9",
             "quantity": "1",
             "price": "2",
-            "terms": {
-                "type": "put_spread",
-                "lower_strike": "100",
-                "upper_strike": "120",
-            },
-            "side": "sell",
+            "terms": {"settlement": "cash", "legs": [{"kind": "put", "strike": "100", "ratio": -1}, {"kind": "put", "strike": "120", "ratio": 1}]},
         }
     });
     assert_eq!(
@@ -728,8 +703,7 @@ fn check_quote_and_quote_received_carry_strict_terms_side_and_net_price() {
         "type": "QuoteReceived",
         "data": {
             "rfq_id": Uuid::nil(),
-            "terms": {"type": "call_spread", "lower_strike": "100", "upper_strike": "120"},
-            "side": "sell",
+            "terms": {"settlement": "cash", "legs": [{"kind": "call", "strike": "100", "ratio": 1}, {"kind": "call", "strike": "120", "ratio": -1}]},
             "maker_owner": "A87ysNWAmmqQHafLSQGbYSLhtcV3BjXctR88EWuSobGP",
             "price": "2",
             "valid_until": 3,
@@ -745,7 +719,7 @@ fn check_quote_and_quote_received_carry_strict_terms_side_and_net_price() {
         .expect("round trips"),
         received
     );
-    for field in ["terms", "side", "net_price"] {
+    for field in ["terms", "net_price"] {
         let mut missing = received.clone();
         missing["data"]
             .as_object_mut()
@@ -765,25 +739,22 @@ fn rfq_created_and_position_payouts_require_their_strict_keys() {
         "data": {
             "rfq_id": Uuid::nil(),
             "rfq_version": 1,
-            "terms": {"type": "covered_call", "strike": "100"},
-            "side": "sell",
+            "terms": {"settlement": "physical", "legs": [{"kind": "call", "strike": "100", "ratio": -1}]},
             "expires_at": 2,
             "created_at": 1,
-            "order_options": [],
+            "order_options": {"type": "exact"},
             "request_id": Uuid::nil(),
         }
     });
-    for field in ["terms", "side"] {
-        let mut missing = created.clone();
-        missing["data"]
-            .as_object_mut()
-            .expect("object")
-            .remove(field);
-        assert!(
-            serde_json::from_value::<ServerMessage>(missing).is_err(),
-            "RfqCreated.{field} must be required"
-        );
-    }
+    let mut missing = created.clone();
+    missing["data"]
+        .as_object_mut()
+        .expect("object")
+        .remove("terms");
+    assert!(
+        serde_json::from_value::<ServerMessage>(missing).is_err(),
+        "RfqCreated.terms must be required"
+    );
 
     let positions = json!({
         "type": "Positions",
@@ -797,32 +768,39 @@ fn rfq_created_and_position_payouts_require_their_strict_keys() {
                 "underlying_symbol": "UNDER",
                 "quote_mint": "7g3yp1HFGur2nvsU1PsqivfT3C21v1pFrKq99T5hLDzM",
                 "quote_symbol": "QUOTE",
-                "terms": {"type": "call_spread", "lower_strike": "100", "upper_strike": "120"},
-                "side": "sell",
-                "state": "open",
+                "side": {
+                    "terms": {"settlement": "cash", "legs": [{"kind": "call", "strike": "100", "ratio": 1}, {"kind": "call", "strike": "120", "ratio": -1}]},
+                    "premium": "-2",
+                    "premium_atoms": "-2",
+                    "collateral": {"type": "quote", "atoms": "40"},
+                },
+                "state": {"type": "open"},
                 "quantity": "1",
-                "price": "2",
-                "total_premium": "2",
                 "created_at": 1,
                 "expiry_ts": 2,
                 "revision": {"slot": 100, "transaction_index": 0, "instruction_index": 1},
                 "underlying_decimals": 9, "quote_decimals": 6,
-                "underlying_price": {"type": "unavailable"},
+                "underlying_price": null,
             }],
         }
     });
     assert!(serde_json::from_value::<ServerMessage>(positions.clone()).is_ok());
-    for field in [
-        "revision",
-        "state",
-        "underlying_price",
-        "underlying_decimals",
-        "quote_decimals",
-        "total_premium",
+    for (parent, field) in [
+        ("", "revision"),
+        ("", "side"),
+        ("", "state"),
+        ("", "underlying_price"),
+        ("", "underlying_decimals"),
+        ("", "quote_decimals"),
+        ("/side", "terms"),
+        ("/side", "premium"),
+        ("/side", "premium_atoms"),
+        ("/side", "collateral"),
     ] {
         let mut missing = positions.clone();
-        missing["data"]["positions"][0]
-            .as_object_mut()
+        missing
+            .pointer_mut(&format!("/data/positions/0{parent}"))
+            .and_then(serde_json::Value::as_object_mut)
             .expect("position")
             .remove(field);
         assert!(
@@ -837,29 +815,25 @@ fn spread_liability_and_stats_fields_are_visible_and_required() {
     let liability = json!({
         "quote_mint": "7g3yp1HFGur2nvsU1PsqivfT3C21v1pFrKq99T5hLDzM",
         "symbol": "USDC",
-        "current_liability": "10",
-        "policy": { "type": "unconfigured" },
+        "used": "10",
+        "max": "0",
     });
     let decoded = serde_json::from_value::<QuoteLiabilityCapInfo>(liability.clone())
-        .expect("unconfigured liability parses");
-    assert_eq!(
-        decoded.policy,
-        acta_maker_sdk::types::QuoteLiabilityPolicy::Unconfigured {}
-    );
+        .expect("unlimited liability parses");
     assert_eq!(
         serde_json::to_value(decoded).expect("round trips"),
         liability
     );
 
     let mut missing = liability.clone();
-    missing.as_object_mut().expect("object").remove("policy");
+    missing.as_object_mut().expect("object").remove("max");
     assert!(serde_json::from_value::<QuoteLiabilityCapInfo>(missing).is_err());
 
     let stats = json!({
-        "usd": {"type": "unavailable"},
+        "usd": null,
         "total_volume_24h": "1",
         "total_trades_24h": 2,
-        "spread_trades_24h": 3,
+        "structure_trades_24h": 3,
         "total_price_24h": "4",
         "active_markets": 5,
         "active_makers": 6,
@@ -876,25 +850,36 @@ fn spread_liability_and_stats_fields_are_visible_and_required() {
     missing
         .as_object_mut()
         .expect("object")
-        .remove("spread_trades_24h");
+        .remove("structure_trades_24h");
     assert!(serde_json::from_value::<GlobalStats>(missing).is_err());
 }
 
 #[test]
 fn subscribe_roundtrip() {
     let msg = ClientMessage::Subscribe(SubscribeData {
-        products: acta_maker_sdk::ProductSet::ALL,
+        shapes: acta_maker_sdk::ShapeSet::ALL,
         request_id: Uuid::new_v4(),
         channels: vec![WsChannel::Rfqs, WsChannel::Trades],
-        underlying_mints: vec![acta_maker_sdk::Address32::new([165; 32])],
-        quote_mints: vec![],
+        underlying_mints: MintScope::Only {
+            mints: vec![acta_maker_sdk::Address32::new([165; 32])],
+        },
+        quote_mints: MintScope::Only { mints: vec![] },
     });
-    let json = serde_json::to_string(&msg).unwrap();
-    let parsed: ClientMessage = serde_json::from_str(&json).unwrap();
+    let json = serde_json::to_value(&msg).unwrap();
+    assert_eq!(
+        json["data"]["quote_mints"],
+        serde_json::json!({"type": "only", "mints": []})
+    );
+    let parsed: ClientMessage = serde_json::from_value(json).unwrap();
     match parsed {
         ClientMessage::Subscribe(data) => {
             assert_eq!(data.channels.len(), 2);
-            assert_eq!(data.underlying_mints.len(), 1);
+            assert_eq!(
+                data.underlying_mints,
+                MintScope::Only {
+                    mints: vec![acta_maker_sdk::Address32::new([165; 32])]
+                }
+            );
         }
         _ => panic!("expected Subscribe"),
     }
@@ -961,8 +946,8 @@ proptest! {
     #[test]
     fn quote_roundtrip_prop(
         rfq_bytes in proptest::array::uniform16(any::<u8>()),
-        strike in any::<u64>(),
-        price in any::<u64>(),
+        strike in 1u64..,
+        price in any::<i64>(),
         valid_until in 0u64..2_000_000_000u64,
         nonce in any::<u64>(),
         order_bytes in proptest::array::uniform32(any::<u8>()),
@@ -971,11 +956,8 @@ proptest! {
         let order_id = OrderId::new(order_bytes);
         let msg = ClientMessage::Quote(QuoteMessage {
             rfq_id,
-            terms: OptionTerms::CoveredCall {
-                strike: Strike::new(strike),
-            },
-            side: TakerSide::Sell,
-            price: Price::new(price),
+            terms: cc(strike),
+            price: SignedPrice(price),
             valid_until: QuoteExpiry::from_unix_seconds(valid_until),
             nonce: Nonce::new(nonce),
             order_id,
@@ -987,8 +969,8 @@ proptest! {
         match decoded {
             ClientMessage::Quote(decoded) => {
                 prop_assert_eq!(decoded.rfq_id, rfq_id);
-                prop_assert_eq!(decoded.terms.strike(), Strike::new(strike));
-                prop_assert_eq!(decoded.price, Price::new(price));
+                prop_assert_eq!(decoded.terms, cc(strike));
+                prop_assert_eq!(decoded.price, SignedPrice(price));
                 prop_assert_eq!(decoded.valid_until, QuoteExpiry::from_unix_seconds(valid_until));
                 prop_assert_eq!(decoded.nonce, Nonce::new(nonce));
                 prop_assert_eq!(decoded.order_id, order_id);
@@ -1011,7 +993,7 @@ proptest! {
         ],
     ) {
         let rfq_id = Uuid::from_bytes(rfq_bytes);
-        let msg = ServerMessage::RfqUpdate(acta_maker_sdk::ws::types::RfqUpdateMessage { rfq_id, rfq_version: RfqVersion::new(rfq_version), state: acta_maker_sdk::ws::types::RfqState::Closed { reason, winner: acta_maker_sdk::ws::types::RfqWinner::None, at: UNIX_EPOCH + Duration::from_secs(closed_at) } });
+        let msg = ServerMessage::RfqUpdate(acta_maker_sdk::ws::types::RfqUpdateMessage { rfq_id, rfq_version: RfqVersion::new(rfq_version), state: acta_maker_sdk::ws::types::RfqState::Closed { reason, winner: None, at: UNIX_EPOCH + Duration::from_secs(closed_at) } });
 
         let raw = serde_json::to_string(&msg).unwrap();
         let decoded: ServerMessage = serde_json::from_str(&raw).unwrap();
@@ -1102,11 +1084,8 @@ fn replace_quote_roundtrip() {
     let msg = ClientMessage::ReplaceQuote(ReplaceQuoteMessage {
         replaced_order_id: OrderId([0xaa; 32]),
         rfq_id,
-        terms: OptionTerms::CoveredCall {
-            strike: Strike::new(100_000_000_000),
-        },
-        side: TakerSide::Sell,
-        price: Price::new(5_000_000),
+        terms: cc(100_000_000_000),
+        price: SignedPrice(-5_000_000),
         valid_until: QuoteExpiry::from_unix_seconds(1_700_000_000),
         nonce: Nonce::new(42),
         order_id: OrderId([0xbb; 32]),
@@ -1129,11 +1108,8 @@ fn replace_quote_roundtrip() {
 fn batch_quotes_roundtrip() {
     let q1 = QuoteMessage {
         rfq_id: Uuid::new_v4(),
-        terms: OptionTerms::CoveredCall {
-            strike: Strike::new(100_000_000_000),
-        },
-        side: TakerSide::Sell,
-        price: Price::new(5_000_000),
+        terms: cc(100_000_000_000),
+        price: SignedPrice(-5_000_000),
         valid_until: QuoteExpiry::from_unix_seconds(1_700_000_000),
         nonce: Nonce::new(1),
         order_id: OrderId([0xaa; 32]),
@@ -1141,11 +1117,8 @@ fn batch_quotes_roundtrip() {
     };
     let q2 = QuoteMessage {
         rfq_id: Uuid::new_v4(),
-        terms: OptionTerms::CoveredCall {
-            strike: Strike::new(110_000_000_000),
-        },
-        side: TakerSide::Sell,
-        price: Price::new(3_000_000),
+        terms: cc(110_000_000_000),
+        price: SignedPrice(-3_000_000),
         valid_until: QuoteExpiry::from_unix_seconds(1_700_000_000),
         nonce: Nonce::new(2),
         order_id: OrderId([0xbb; 32]),
@@ -1164,13 +1137,23 @@ fn batch_quotes_roundtrip() {
 }
 
 #[test]
-fn unknown_types_and_codes_are_rejected() {
+fn an_unknown_frame_type_is_an_unknown_message() {
+    let ServerMessage::Unknown(frame) =
+        parse_server_message(r#"{"type":"SomeFutureMessage","data":{"x":1},"extra":2}"#)
+            .expect("unknown frame types parse")
+    else {
+        panic!("expected Unknown");
+    };
+    assert_eq!(frame.frame_type, "SomeFutureMessage");
+    assert_eq!(frame.data, serde_json::json!({"x": 1}));
+}
+
+#[test]
+fn unknown_codes_inside_known_frames_are_rejected() {
     for raw in [
-        r#"{"type":"SomeFutureMessage","data":{"x":1}}"#,
         r#"{"type":"Error","data":{"type":"Generic","data":{"code":"brand_new_code","message":"x"}}}"#,
         r#"{"type":"Error","data":{"type":"Cap","data":{"future_cap":{"limit":1}}}}"#,
         r#"{"type":"QuoteUpdate","data":{"rfq_id":"00000000-0000-0000-0000-00000000002a","order_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","reason":"quota_exhausted","message":"x"}}"#,
-        r#"{"type":"BatchQuotesAck","data":{"results":[{"status":"deferred","data":{}}]}}"#,
     ] {
         assert!(parse_server_message(raw).is_err(), "{raw}");
     }
@@ -1251,10 +1234,15 @@ fn indicative_price_response_is_not_treated_as_an_acknowledged_request() {
             228, 214, 147, 210, 78, 100, 108, 183, 135, 132, 38, 34, 93, 144, 210, 96, 127, 212,
             14, 46, 124, 130, 244, 207, 130, 70, 178, 204, 62, 13, 236, 184,
         ])),
-        position_type: PositionType::CoveredCall,
+        kind: LegKind::Call,
         side: TakerSide::Sell,
         prices: vec![],
     });
+    assert!(
+        serde_json::to_string(&message)
+            .expect("serialize indicative response")
+            .contains(r#""kind":"call""#)
+    );
     assert_eq!(message.request_id(), None);
 }
 
@@ -1494,12 +1482,11 @@ fn lifecycle_identity_fields_are_required() {
                 "data": {
                     "rfq_id": rfq_id,
                     "rfq_version": 1,
-                    "terms": {"type": "covered_call", "strike": "1"},
-                    "side": "sell",
+                    "terms": {"settlement": "physical", "legs": [{"kind": "call", "strike": "1", "ratio": -1}]},
                     "expires_at": 1,
                     "created_at": 1,
                     "request_id": Uuid::nil(),
-                    "order_options": [],
+                    "order_options": {"type": "exact"},
                 },
             }),
         ),
@@ -1515,7 +1502,7 @@ fn lifecycle_identity_fields_are_required() {
                         "type": "closed",
                         "reason": "expired",
                         "at": 1,
-                        "winner": {"type": "none"},
+                        "winner": null,
                     },
                 },
             }),
@@ -1587,7 +1574,7 @@ fn lifecycle_identity_fields_are_required() {
                 "data": {
                     "order_id": order_id.as_str(),
                     "order_version": 3,
-                    "state": { "type": "failed", "reason": "failed" },
+                    "state": { "type": "failed", "reason": {"type": "expired", "message": "failed"} },
                 },
             }),
         ),
@@ -1629,7 +1616,7 @@ fn lifecycle_identity_fields_are_required() {
 fn required_wire_fields_preserve_values_and_reject_missing_or_null() {
     let cases: Vec<serde_json::Value> =
         serde_json::from_str(include_str!("fixtures/required_fields.json")).unwrap();
-    assert_eq!(cases.len(), 11);
+    assert_eq!(cases.len(), 12);
     for case in cases {
         let field = case["field"].as_str().unwrap();
         let (parent, leaf) = match field.rsplit_once('.') {
@@ -1666,7 +1653,7 @@ fn reference_frames_decode() {
         "type": "Tokens",
         "data": { "next_cursor": null,
             "request_id": "00000000-0000-0000-0000-000000000000",
-            "tokens": [{ "mint": "bvgRxX4i3TVxu72eSGE1dkLjPMunReapc72mEmn3E6U", "symbol": "SOL", "decimals": 9, "oracle_feed_ids": [], "role": { "type": "underlying", "size_rule": { "min_size": "1", "max_size": "10", "step": "1" }, "strike_tick": "500000000", "quote_mints": ["63QRh6CpNaGpV13A7eV99sdKhBE2z1Yh8knawNfMqqbm"] }, "schedule": { "type": "pyth", "spec": "America/New_York;0930-1600,0930-1600,0930-1600,0930-1600,0930-1600,C,C;" }, "session": { "type": "closed", "opens_at": 1710000000 }, "protocol_fees": { "type": "not_quote_token" }, "display": { "type": "described", "name": "Solana", "logo_url": "https://acta.example/sol.png", "asset_class": "crypto", "rank": 1 } }]
+            "tokens": [{ "mint": "bvgRxX4i3TVxu72eSGE1dkLjPMunReapc72mEmn3E6U", "symbol": "SOL", "decimals": 9, "oracle_feed_ids": [], "role": { "type": "underlying", "size_rule": { "min_size": "1", "max_size": "10", "step": "1" }, "strike_tick": "500000000", "quote_mints": ["63QRh6CpNaGpV13A7eV99sdKhBE2z1Yh8knawNfMqqbm"] }, "schedule": { "type": "pyth", "spec": "America/New_York;0930-1600,0930-1600,0930-1600,0930-1600,0930-1600,C,C;" }, "session": { "type": "closed", "opens_at": 1710000000 }, "protocol_fees": { "type": "not_quote_token" }, "display": { "name": "Solana", "logo_url": "https://acta.example/sol.png", "asset_class": "crypto", "rank": 1 } }]
         }
     }))
     .unwrap();
@@ -1696,20 +1683,24 @@ fn reference_frames_decode() {
 }
 
 #[test]
-fn settlement_variants_require_exact_fields() {
+fn settlement_variants_require_their_fields() {
     use acta_maker_sdk::ws::types::PositionSettlement;
     for value in [
-        json!({"type":"physical","settlement_price":"100","is_otm":true,"holder":{"collateral_atoms":"0","settlement_atoms":"200"},"writer":{"collateral_atoms":"2","settlement_atoms":"0"}}),
-        json!({"type":"cash","settlement_price":"100","holder_payoff":"0","writer_return":"12"}),
+        json!({"type":"physical","settlement_price":"100","is_otm":true,"received":{"underlying":"0","quote":"200"}}),
+        json!({"type":"cash","settlement_price":"100","received":{"underlying":"0","quote":"12"}}),
+        json!({"type":"collar","settlement_price":"100","zone":"between","received":{"underlying":"3","quote":"7"}}),
+        json!({"type":"not_exercised","settlement_price":"100","received":{"underlying":"2","quote":"0"}}),
     ] {
         let decoded: PositionSettlement = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap(), value);
     }
     for value in [
-        json!({"type":"open","holder_payoff":null}),
+        json!({"type":"open","received":null}),
         json!({"type":"physical","settlement_price":"100","is_otm":true}),
-        json!({"type":"cash","settlement_price":"100","holder_payoff":"0"}),
-        json!({"type":"cash","settlement_price":"100","holder_payoff":null,"writer_return":"1"}),
+        json!({"type":"cash","settlement_price":"100","received":{"quote":"0"}}),
+        json!({"type":"not_exercised","settlement_price":"100"}),
+        json!({"type":"collar","settlement_price":"100","received":{"underlying":"3","quote":"7"}}),
+        json!({"type":"collar","settlement_price":"100","zone":"above","received":{"underlying":"3","quote":"7"}}),
         json!({"type":"unknown"}),
     ] {
         assert!(serde_json::from_value::<PositionSettlement>(value).is_err());
@@ -1739,23 +1730,27 @@ fn hello_requires_disconnect_policy_and_client_identity() {
 fn position_state_has_one_required_tag_and_no_open_settlement() {
     use acta_maker_sdk::ws::types::PositionState;
     for value in [
-        json!({"state":"open"}),
-        json!({"state":"funded"}),
-        json!({"state":"liquidated"}),
-        json!({"state":"settled","settlement":{"type":"physical","settlement_price":"100","is_otm":true,"holder":{"collateral_atoms":"0","settlement_atoms":"200"},"writer":{"collateral_atoms":"2","settlement_atoms":"0"}}}),
-        json!({"state":"settled","settlement":{"type":"cash","settlement_price":"100","holder_payoff":"0","writer_return":"12"}}),
-        json!({"state":"terminal_pending","slot":9,"outcome":{"type":"settled","is_otm":true}}),
-        json!({"state":"terminal_pending","slot":4,"outcome":{"type":"liquidated"}}),
+        json!({"type":"open"}),
+        json!({"type":"funded"}),
+        json!({"type":"liquidated","settlement_price":"100","received":{"underlying":"0","quote":"0"}}),
+        json!({"type":"settled","settlement":{"type":"physical","settlement_price":"100","is_otm":true,"received":{"underlying":"0","quote":"200"}}}),
+        json!({"type":"settled","settlement":{"type":"cash","settlement_price":"100","received":{"underlying":"0","quote":"12"}}}),
+        json!({"type":"terminal_pending","slot":9,"outcome":{"type":"physical","is_otm":true}}),
+        json!({"type":"terminal_pending","slot":9,"outcome":{"type":"cash"}}),
+        json!({"type":"terminal_pending","slot":9,"outcome":{"type":"collar"}}),
+        json!({"type":"terminal_pending","slot":4,"outcome":{"type":"liquidated"}}),
     ] {
         let decoded: PositionState = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap(), value);
     }
     for value in [
-        json!({"status":"open"}),
-        json!({"state":"settled"}),
-        json!({"state":"terminal_pending","slot":9}),
-        json!({"state":"terminal_pending","outcome":{"type":"liquidated"}}),
-        json!({"state":"open","settlement":{"type":"cash","settlement_price":"1","holder_payoff":"0","writer_return":"1"}}),
+        json!({"state":"open"}),
+        json!({"type":"settled"}),
+        json!({"type":"liquidated"}),
+        json!({"type":"liquidated","settlement_price":"100"}),
+        json!({"type":"terminal_pending","slot":9}),
+        json!({"type":"terminal_pending","slot":9,"outcome":{"type":"settled","is_otm":true}}),
+        json!({"type":"terminal_pending","outcome":{"type":"liquidated"}}),
     ] {
         assert!(serde_json::from_value::<PositionState>(value).is_err());
     }
@@ -1783,4 +1778,113 @@ fn quote_races_are_told_apart_from_faults() {
     ] {
         assert!(!fault.is_quote_race(), "{fault:?}");
     }
+}
+
+#[test]
+fn accumulator_rfq_and_distribution_parse_as_their_own_variants() {
+    let order = "So11111111111111111111111111111111111111112";
+    let message: ServerMessage = serde_json::from_value(json!({
+        "type": "RfqBroadcast",
+        "data": {
+            "rfq_id": "8f3e7e6a-4f5c-4b7c-9f1d-1f2a3b4c5d6e",
+            "market_descriptor": {
+                "program_id": "33Ezs5eoa16QyPW8wifnyz2nCyMEcq2crqkVBNjnTE8U",
+                "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+                "underlying_mint": "So11111111111111111111111111111111111111112",
+                "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                "expiry_ts": 1710600000
+            },
+            "terms": { "settlement": "physical", "legs": [{ "kind": "put", "strike": "2000000000", "ratio": -1 }] },
+            "quantity": "65000",
+            "expires_at": 1710000050,
+            "taker_owner": "5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84",
+            "order_options": { "type": "ladder", "strikes": ["2000000000"] },
+            "deal": {
+                "type": "accumulator",
+                "window_end": 1710005400,
+                "allocations": [{ "order": order, "quantity": "50000" }, { "order": order, "quantity": "15000" }]
+            },
+            "sent_at": 1_710_000_000u64
+        }
+    }))
+    .unwrap();
+    let ServerMessage::RfqBroadcast(rfq) = message else {
+        panic!("RfqBroadcast expected");
+    };
+    let RfqDeal::Accumulator { allocations, .. } = rfq.deal else {
+        panic!("accumulator deal expected");
+    };
+    assert_eq!(
+        allocations.iter().map(|a| a.quantity).collect::<Vec<_>>(),
+        [Quantity::new(50_000), Quantity::new(15_000)]
+    );
+
+    let state: OrderExecutionState = serde_json::from_value(json!({
+        "type": "distributed",
+        "positions": [{ "order": order, "position_pda": order, "quantity": "50000" }],
+        "filled": "50000",
+        "closed": false
+    }))
+    .unwrap();
+    assert!(
+        matches!(state, OrderExecutionState::Distributed { ref positions, filled, closed: false } if positions.len() == 1 && filled == Quantity::new(50_000))
+    );
+}
+
+#[test]
+fn position_status_filters_are_all_or_only() {
+    let msg = ClientMessage::GetMakerPositions(GetMakerPositionsMessage {
+        request_id: Uuid::nil(),
+        market_pda: QueryFilter::All {},
+        underlying_mint: QueryFilter::All {},
+        status: QueryFilter::Only {
+            value: vec![PositionStatus::Open, PositionStatus::Funded],
+        },
+        min_expiry_ts: None,
+        limit: 50,
+        cursor: Cursor::Start {},
+    });
+    let wire = serde_json::to_value(&msg).unwrap();
+    assert_eq!(
+        wire["data"]["status"],
+        json!({"type": "only", "value": ["open", "funded"]})
+    );
+    assert_eq!(
+        serde_json::to_value(GetPositionsMessage::default()).unwrap()["status"],
+        json!({"type": "all"})
+    );
+    let mut legacy = wire;
+    legacy["data"]["status"] = json!([]);
+    assert!(serde_json::from_value::<ClientMessage>(legacy).is_err());
+}
+
+#[test]
+fn rfq_skipped_names_an_empty_quote_balance() {
+    let raw = json!({"type": "RfqSkipped", "data": {
+        "rfq_id": "00000000-0000-0000-0000-00000000002a",
+        "market_pda": "Ebjh5RZR799aVdZR9yePMNmEVmGibvjM3Zqr4kEegSbS",
+        "quantity": "5",
+        "cap_detail": {"maker_balance_empty": {"mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"}}
+    }});
+    let ServerMessage::RfqSkipped(skipped) = serde_json::from_value(raw.clone()).unwrap() else {
+        panic!("RfqSkipped");
+    };
+    assert_eq!(skipped.cap_detail.code(), "maker_balance_empty");
+    assert_eq!(
+        skipped.cap_detail,
+        acta_maker_sdk::ws::types::CapError::MakerBalanceEmpty {
+            mint: acta_maker_sdk::Address32::from_base58(
+                "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+            )
+            .unwrap()
+        }
+    );
+    assert_eq!(
+        ServerError::Cap(skipped.cap_detail.clone()).action(),
+        ErrorAction::FixRequest
+    );
+    assert_eq!(
+        serde_json::to_value(ServerMessage::RfqSkipped(skipped)).unwrap(),
+        raw
+    );
 }

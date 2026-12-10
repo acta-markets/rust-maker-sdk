@@ -16,21 +16,6 @@ pub(crate) fn vault(program_id: &Pubkey, vault_id: &[u8; 32]) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[b"vault", vault_id], program_id)
 }
 
-pub(crate) fn vault_policy(program_id: &Pubkey, vault: &Pubkey) -> (Pubkey, u8) {
-    Pubkey::find_program_address(&[b"vault_policy", vault.as_ref()], program_id)
-}
-
-pub(crate) fn vault_delegate(
-    program_id: &Pubkey,
-    vault: &Pubkey,
-    delegate: &Pubkey,
-) -> (Pubkey, u8) {
-    Pubkey::find_program_address(
-        &[b"vault_delegate", vault.as_ref(), delegate.as_ref()],
-        program_id,
-    )
-}
-
 pub(crate) fn manager_stake(program_id: &Pubkey, vault: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[b"manager_stake", vault.as_ref()], program_id)
 }

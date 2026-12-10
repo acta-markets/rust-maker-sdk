@@ -1,0 +1,1019 @@
+[
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "0"
+        },
+        "taker": {
+          "underlying": "2000000"
+        }
+      },
+      "fee": {
+        "gross": "10000000",
+        "premium": "110000",
+        "protocol": "110000",
+        "volume": "120000"
+      },
+      "gross_price": "5000000000",
+      "is_taker_buy": false,
+      "legs": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "order_id": "e60c1ca08871dba334ef4e5a31645848a297cddf814bc97a186b541e12d9c26c",
+      "payer": 0,
+      "position_type": 0,
+      "strike": "120000000000"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "covered_call_written",
+      "price": "-5000000000",
+      "settlement": "physical"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "underlying": "2000000"
+        },
+        "taker": {
+          "quote": "0"
+        }
+      },
+      "fee": {
+        "gross": "10000000",
+        "premium": "110000",
+        "protocol": "110000",
+        "volume": "120000"
+      },
+      "gross_price": "5000000000",
+      "is_taker_buy": true,
+      "legs": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "order_id": "4b19adb584ed4dc6a94ec1e400f963e96fdcbe597b034a615adf1c18d099c74d",
+      "payer": 0,
+      "position_type": 0,
+      "strike": "120000000000"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "call_bought",
+      "price": "5000000000",
+      "settlement": "physical"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "0"
+        },
+        "taker": {
+          "quote": "160000000"
+        }
+      },
+      "fee": {
+        "gross": "8000000",
+        "premium": "88000",
+        "protocol": "80000",
+        "volume": "80000"
+      },
+      "gross_price": "4000000000",
+      "is_taker_buy": false,
+      "legs": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "order_id": "48a05a349561d7dffe68c4e21a735f7c60fc8f9b80add1f04c5c38a821e22ff4",
+      "payer": 0,
+      "position_type": 1,
+      "strike": "80000000000"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": -1,
+          "strike": "80000000000"
+        }
+      ],
+      "name": "cash_secured_put_written",
+      "price": "-4000000000",
+      "settlement": "physical"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "160000000"
+        },
+        "taker": {
+          "quote": "0"
+        }
+      },
+      "fee": {
+        "gross": "8000000",
+        "premium": "88000",
+        "protocol": "80000",
+        "volume": "80000"
+      },
+      "gross_price": "4000000000",
+      "is_taker_buy": true,
+      "legs": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "order_id": "e8198167588aaa87b46da867e43569faf6d00aa52c8a1b06b1b1ab20bb52733b",
+      "payer": 0,
+      "position_type": 1,
+      "strike": "80000000000"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "80000000000"
+        }
+      ],
+      "name": "put_bought",
+      "price": "4000000000",
+      "settlement": "physical"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "0"
+        },
+        "taker": {
+          "underlying": "2000000"
+        }
+      },
+      "error": "sign"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "physical_wrong_sign",
+      "price": "5000000000",
+      "settlement": "physical"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "160000000"
+        },
+        "taker": {
+          "quote": "0"
+        }
+      },
+      "error": "sign"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "80000000000"
+        }
+      ],
+      "name": "physical_zero",
+      "price": "0",
+      "settlement": "physical"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "40000000"
+        },
+        "taker": {
+          "quote": "0"
+        }
+      },
+      "fee": {
+        "gross": "14000000",
+        "premium": "154000",
+        "protocol": "20000",
+        "volume": "20000"
+      },
+      "gross_price": "7000000000",
+      "is_taker_buy": true,
+      "legs": "0200e8764817000000000100b08ef01b00000000ff0000000000000000000000000000000000000000",
+      "order_id": "ab8798634ebc57c425060bfd51bf6d0cc8feed020ac1a47c1c7dce5f76034758",
+      "payer": 0,
+      "position_type": 2,
+      "strike": "0"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "100000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "call_spread_bought",
+      "price": "7000000000",
+      "settlement": "cash"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "0"
+        },
+        "taker": {
+          "quote": "40000000"
+        }
+      },
+      "fee": {
+        "gross": "14000000",
+        "premium": "154000",
+        "protocol": "20000",
+        "volume": "20000"
+      },
+      "gross_price": "7000000000",
+      "is_taker_buy": false,
+      "legs": "0200e8764817000000000100b08ef01b00000000ff0000000000000000000000000000000000000000",
+      "order_id": "811d6b445b6d79909175a33d4afbdfd11406c36bb24d629766143ede8e4ed49e",
+      "payer": 0,
+      "position_type": 2,
+      "strike": "0"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "100000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "call_spread_sold",
+      "price": "-7000000000",
+      "settlement": "cash"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "0"
+        },
+        "taker": {
+          "quote": "40000000"
+        }
+      },
+      "fee": {
+        "gross": "0",
+        "premium": "0",
+        "protocol": "20000",
+        "volume": "20000"
+      },
+      "gross_price": "0",
+      "is_taker_buy": false,
+      "legs": "0200e8764817000000000100b08ef01b00000000ff0000000000000000000000000000000000000000",
+      "order_id": "060a2299fe58f15a4879353fcd7452f4cb9f875921edea3904105155d9d2b4cf",
+      "payer": 0,
+      "position_type": 2,
+      "strike": "0"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "100000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "call_spread_at_zero",
+      "price": "0",
+      "settlement": "cash"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "40000000"
+        },
+        "taker": {
+          "quote": "0"
+        }
+      },
+      "error": "admits"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "100000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "call_spread_at_width",
+      "price": "20000000000",
+      "settlement": "cash"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "180000000"
+        },
+        "taker": {
+          "quote": "0"
+        }
+      },
+      "fee": {
+        "gross": "6000000",
+        "premium": "66000",
+        "protocol": "90000",
+        "volume": "90000"
+      },
+      "gross_price": "3000000000",
+      "is_taker_buy": true,
+      "legs": "0100046bf4140000000101000000000000000000000000000000000000000000000000000000000000",
+      "order_id": "6d8007ccc0ee3b1aaa6a4b84942155b78f348c6ec70cd307e8daf80d1232654e",
+      "payer": 0,
+      "position_type": 2,
+      "strike": "0"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "90000000000"
+        }
+      ],
+      "name": "cash_put_bought",
+      "price": "3000000000",
+      "settlement": "cash"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "0"
+        },
+        "taker": {
+          "quote": "20000000"
+        }
+      },
+      "fee": {
+        "gross": "8000000",
+        "premium": "88000",
+        "protocol": "10000",
+        "volume": "10000"
+      },
+      "gross_price": "4000000000",
+      "is_taker_buy": false,
+      "legs": "0400205fa01200000001ff00046bf414000000010100cc829c19000000000100b08ef01b00000000ff",
+      "order_id": "be9f5ca98ead019a9e684327f307ff471e2e6a294b6bf930d5cf19053fe89cdc",
+      "payer": 0,
+      "position_type": 2,
+      "strike": "0"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "80000000000"
+        },
+        {
+          "kind": "put",
+          "ratio": -1,
+          "strike": "90000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "110000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "iron_condor_sold",
+      "price": "-4000000000",
+      "settlement": "cash"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "20000000"
+        },
+        "taker": {
+          "quote": "0"
+        }
+      },
+      "fee": {
+        "gross": "8000000",
+        "premium": "88000",
+        "protocol": "10000",
+        "volume": "10000"
+      },
+      "gross_price": "4000000000",
+      "is_taker_buy": true,
+      "legs": "0400205fa01200000001ff00046bf414000000010100cc829c19000000000100b08ef01b00000000ff",
+      "order_id": "66a905f0176df1800ec98fbd8f57c23a5c7127b18e5b6dbac5a76592231f20f0",
+      "payer": 0,
+      "position_type": 2,
+      "strike": "0"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": -1,
+          "strike": "80000000000"
+        },
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "90000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "110000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "iron_condor_bought",
+      "price": "4000000000",
+      "settlement": "cash"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "20000000"
+        },
+        "taker": {
+          "quote": "0"
+        }
+      },
+      "fee": {
+        "gross": "4000000",
+        "premium": "44000",
+        "protocol": "10000",
+        "volume": "10000"
+      },
+      "gross_price": "2000000000",
+      "is_taker_buy": true,
+      "legs": "0300046bf414000000000100e876481700000000fe00cc829c19000000000100000000000000000000",
+      "order_id": "e991e62864822ddfbba5d0ebedcf80ae3b4aabb468a1cefc1d723d34aa3f9654",
+      "payer": 0,
+      "position_type": 2,
+      "strike": "0"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "90000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -2,
+          "strike": "100000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "110000000000"
+        }
+      ],
+      "name": "butterfly_bought",
+      "price": "2000000000",
+      "settlement": "cash"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "40000000"
+        },
+        "taker": {
+          "quote": "120000000"
+        }
+      },
+      "fee": {
+        "gross": "0",
+        "premium": "0",
+        "protocol": "80000",
+        "volume": "80000"
+      },
+      "gross_price": "1",
+      "is_taker_buy": true,
+      "legs": "0200205fa01200000001fe00e876481700000001010000000000000000000000000000000000000000",
+      "order_id": "69088ad93623ab07c585b5133018d36aebc8bf3d780443e7668dc4c717387b51",
+      "payer": 0,
+      "position_type": 2,
+      "strike": "0"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": -2,
+          "strike": "80000000000"
+        },
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "100000000000"
+        }
+      ],
+      "name": "ratio_put_spread_odd_price",
+      "price": "1",
+      "settlement": "cash"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "180000000"
+        },
+        "taker": {
+          "underlying": "2000000"
+        }
+      },
+      "fee": {
+        "gross": "2000000",
+        "premium": "22000",
+        "protocol": "120000",
+        "volume": "120000"
+      },
+      "gross_price": "1000000000",
+      "is_taker_buy": false,
+      "legs": "0200046bf41400000001ff00b08ef01b00000000010000000000000000000000000000000000000000",
+      "order_id": "1c0cbce12122332ebf885b79fcf3fa535d7f1c3fedceb1bc30d3eb2bb234da1f",
+      "payer": 1,
+      "position_type": 3,
+      "strike": "0"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "90000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "protective_collar_paid",
+      "price": "1000000000",
+      "settlement": "physical"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "180000000"
+        },
+        "taker": {
+          "underlying": "2000000"
+        }
+      },
+      "fee": {
+        "gross": "0",
+        "premium": "0",
+        "protocol": "120000",
+        "volume": "120000"
+      },
+      "gross_price": "0",
+      "is_taker_buy": false,
+      "legs": "0200046bf41400000001ff00b08ef01b00000000010000000000000000000000000000000000000000",
+      "order_id": "2dfec46b424c7d6f6d090d5169bd598ce90894534f86900bebe182acd94616a7",
+      "payer": 1,
+      "position_type": 3,
+      "strike": "0"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "90000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "protective_collar_zero_cost",
+      "price": "0",
+      "settlement": "physical"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "180000000"
+        },
+        "taker": {
+          "underlying": "2000000"
+        }
+      },
+      "fee": {
+        "gross": "2000000",
+        "premium": "22000",
+        "protocol": "120000",
+        "volume": "120000"
+      },
+      "gross_price": "1000000000",
+      "is_taker_buy": false,
+      "legs": "0200046bf41400000001ff00b08ef01b00000000010000000000000000000000000000000000000000",
+      "order_id": "dbfa194e83edb5ad6139f7ceb0a3283d6956dbf9095ac8de055ef13107fb10f2",
+      "payer": 0,
+      "position_type": 3,
+      "strike": "0"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "90000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "protective_collar_credit",
+      "price": "-1000000000",
+      "settlement": "physical"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "quote": "180000000"
+        },
+        "taker": {
+          "underlying": "2000000"
+        }
+      },
+      "error": "admits"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "90000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "protective_collar_at_put_strike",
+      "price": "90000000000",
+      "settlement": "physical"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "underlying": "2000000"
+        },
+        "taker": {
+          "quote": "180000000"
+        }
+      },
+      "fee": {
+        "gross": "2000000",
+        "premium": "22000",
+        "protocol": "120000",
+        "volume": "120000"
+      },
+      "gross_price": "1000000000",
+      "is_taker_buy": true,
+      "legs": "0200046bf41400000001ff00b08ef01b00000000010000000000000000000000000000000000000000",
+      "order_id": "0ee5d64cf7c7f151e609801d0ceffc0df66ca89114b00809901eb4a3eec3054b",
+      "payer": 0,
+      "position_type": 3,
+      "strike": "0"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": -1,
+          "strike": "90000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "reverse_collar_paid",
+      "price": "1000000000",
+      "settlement": "physical"
+    }
+  },
+  {
+    "expected": {
+      "collateral": {
+        "maker": {
+          "underlying": "2000000"
+        },
+        "taker": {
+          "quote": "180000000"
+        }
+      },
+      "fee": {
+        "gross": "2000000",
+        "premium": "22000",
+        "protocol": "120000",
+        "volume": "120000"
+      },
+      "gross_price": "1000000000",
+      "is_taker_buy": true,
+      "legs": "0200046bf41400000001ff00b08ef01b00000000010000000000000000000000000000000000000000",
+      "order_id": "462995fc8d4dacf5accc4dbc28b465899dc70f72f89cd85407b626d0b61483f3",
+      "payer": 1,
+      "position_type": 3,
+      "strike": "0"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": -1,
+          "strike": "90000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "reverse_collar_credit",
+      "price": "-1000000000",
+      "settlement": "physical"
+    }
+  },
+  {
+    "expected": {
+      "error": "terms"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "100000000000"
+        }
+      ],
+      "name": "unbounded_call",
+      "price": "1000000000",
+      "settlement": "cash"
+    }
+  },
+  {
+    "expected": {
+      "error": "terms"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "100000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "100000000000"
+        },
+        {
+          "kind": "put",
+          "ratio": -1,
+          "strike": "80000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "80000000000"
+        }
+      ],
+      "name": "constant_box",
+      "price": "0",
+      "settlement": "cash"
+    }
+  },
+  {
+    "expected": {
+      "error": "terms"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "call",
+          "ratio": 1,
+          "strike": "100000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "120000000000"
+        }
+      ],
+      "name": "physical_call_spread",
+      "price": "1000000000",
+      "settlement": "physical"
+    }
+  },
+  {
+    "expected": {
+      "error": "terms"
+    },
+    "input": {
+      "fees": {
+        "premium_bps": 110,
+        "volume_bps": 5
+      },
+      "legs": [
+        {
+          "kind": "put",
+          "ratio": 1,
+          "strike": "120000000000"
+        },
+        {
+          "kind": "call",
+          "ratio": -1,
+          "strike": "100000000000"
+        }
+      ],
+      "name": "collar_put_above_call",
+      "price": "0",
+      "settlement": "physical"
+    }
+  }
+]

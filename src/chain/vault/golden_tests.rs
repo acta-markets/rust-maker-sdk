@@ -1,5 +1,7 @@
 //! Golden bytes recorded from the contract's `acta-contract-sdk`.
 
+use std::num::NonZeroU64;
+
 use sha2::{Digest, Sha256};
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
@@ -7,9 +9,9 @@ use solana_pubkey::Pubkey;
 use super::{
     DepositPayout, MAX_VAULT_SWAP_PATH_ACCOUNTS, VaultAccount, VaultChainError,
     VaultGovernanceUpdate, VaultGovernanceUpdateKind, VaultManager, VaultManagerArgs, VaultPhase,
-    VaultPolicyUpdate, VaultPositionRef, VaultRequest, VaultRequestKind, VaultSafety,
-    VaultStagingAsset, VaultSwapAmountOffset, VaultSwapHop, VaultSwapKind, VaultSwapPlan,
-    WithdrawalPayout, pda, vault_capital_batch_compute_units,
+    VaultPositionRef, VaultRequest, VaultRequestKind, VaultSafety, VaultStagingAsset,
+    VaultSwapAmountOffset, VaultSwapHop, VaultSwapKind, VaultSwapPlan, WithdrawalPayout, pda,
+    vault_capital_batch_compute_units,
 };
 use crate::chain::ix::derive_associated_token_address as ata;
 use crate::chain::ix::{TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID};
@@ -71,58 +73,58 @@ struct Golden {
 const GOLDEN: [Golden; 2] = [
     Golden {
         token_program: TOKEN_PROGRAM_ID,
-        addresses: "83f0f330434d5981",
+        addresses: "fb851153b89b6624",
         capital: [
-            "2c00/5/f779cd53a5637a79",
-            "2c01/5/f779cd53a5637a79",
-            "25/16/33bce79f49989233",
-            "25/17/902221c05160ce8e",
-            "28/7/f0c7f42cc0a16cbd",
-            "3c/21/f93f7bc7d918f7ec",
-            "3c/21/8420fd118883d1c0",
-            "27/18/76f93b7e4e221903",
-            "26/17/19e49dfe00549d7e",
-            "27/25/50fdb4c8ec7ee764",
-            "26/24/3c2076dbc29893a0",
-            "27/32/82c41b8b12030e34",
-            "26/31/3ac9526f9287dc5f",
-            "27/25/cc1bf83688a67582",
-            "26/24/5443b914191d8422",
+            "2c00/4/1c8876741a296ac5",
+            "2c01/4/1c8876741a296ac5",
+            "25/14/784f52d7da549ae6",
+            "25/15/14da009b398411c3",
+            "28/2/c41beba4e21b4b42",
+            "3c/20/c35d4ae91540fe46",
+            "3c/20/5ccb760fc95aa5bc",
+            "27/17/0434d50e1b6b91f4",
+            "26/16/3a4224a1946a6a43",
+            "27/24/69d007d998848b8c",
+            "26/23/cc374e56b52a5b62",
+            "27/31/94860400914774bc",
+            "26/30/d23f370b273f9def",
+            "27/24/2a1a28ebd6a2d744",
+            "26/23/661799c55e0cba9c",
         ],
         swaps: [
-            "2d0040420f0000000000c607000000000000a4420f000000000002060400ffff3ce517cb060400ffff46e517cb/35/282fe622c1e356aa",
-            "2d0140420f0000000000c607000000000000a4420f000000000001060400ffff3ce517cb/26/0fb9596be15cd2a1",
-            "2e40420f0000000000c607000000000000a4420f000000000002060400ffff3ce517cb060400ffff46e517cb/32/de94b8fb0a59c128",
-            "4440420f0000000000c607000000000000a4420f000000000001060400ffff3ce517cb/23/9153114763229623",
+            "2d0040420f0000000000c607000000000000a4420f000000000002060400ffff3ce517cb060400ffff46e517cb/30/d582080f691976e4",
+            "2d0140420f0000000000c607000000000000a4420f000000000001060400ffff3ce517cb/21/fd75a97c21491ac1",
+            "2e40420f0000000000c607000000000000a4420f000000000002060400ffff3ce517cb060400ffff46e517cb/31/0aa9e9d6f1f2135a",
+            "4440420f0000000000c607000000000000a4420f000000000001060400ffff3ce517cb/19/62c7f02a87b35b55",
         ],
         shapes: "494335a5087e54be",
         all_missing: [(130_000, 130_000), (216_400, 209_200), (286_600, 281_200)],
     },
     Golden {
         token_program: TOKEN_2022_PROGRAM_ID,
-        addresses: "6a8b6608245eb6a9",
+        addresses: "8d36bdd4b9ae7914",
         capital: [
-            "2c00/5/f779cd53a5637a79",
-            "2c01/5/f779cd53a5637a79",
-            "25/16/532eaf6b4a257b60",
-            "25/17/6913026b98b3ea8f",
-            "28/7/7a32261d5c71ada7",
-            "3c/21/9b04ca82a25313bf",
-            "3c/21/2c5400de9cff0c92",
-            "27/18/a790fb648e3c9a58",
-            "26/17/fdbf70b09ecc621d",
-            "27/25/bff1bd589080ad28",
-            "26/24/a95faa21b1accbe2",
-            "27/32/70752bc4a123fe16",
-            "26/31/8ba5ea72877a303a",
-            "27/25/9618893ffdb13bce",
-            "26/24/276b0674cc3714f7",
+            "2c00/4/1c8876741a296ac5",
+            "2c01/4/1c8876741a296ac5",
+            "25/14/6ea9db55f40cee60",
+            "25/15/ae5871f947d3728b",
+            "28/2/c41beba4e21b4b42",
+            "3c/20/999300e25c090509",
+            "3c/20/2fefa761f29f4b52",
+            "27/17/68db6e4a689d8844",
+            "26/16/f4c2fa7aa276bd15",
+            "27/24/90ea6c5ea0e1aea2",
+            "26/23/a7051005db176692",
+            "27/31/f9fb575960133c90",
+            "26/30/2349ac90b3a3d468",
+            "27/24/856f48ff13198605",
+            "26/23/7e56b4ac08bad49b",
         ],
         swaps: [
-            "2d0040420f0000000000c607000000000000a4420f000000000002060400ffff3ce517cb060400ffff46e517cb/35/97b7b39e493a7aac",
-            "2d0140420f0000000000c607000000000000a4420f000000000001060400ffff3ce517cb/26/7dfe82bb5afa1ada",
-            "2e40420f0000000000c607000000000000a4420f000000000002060400ffff3ce517cb060400ffff46e517cb/32/cf424cdbc20aa971",
-            "4440420f0000000000c607000000000000a4420f000000000001060400ffff3ce517cb/23/c819b4be7335ccd5",
+            "2d0040420f0000000000c607000000000000a4420f000000000002060400ffff3ce517cb060400ffff46e517cb/30/ffb017e0b6b79388",
+            "2d0140420f0000000000c607000000000000a4420f000000000001060400ffff3ce517cb/21/5bda48596d3a2e8d",
+            "2e40420f0000000000c607000000000000a4420f000000000002060400ffff3ce517cb060400ffff46e517cb/31/c2aacdba0ff77d44",
+            "4440420f0000000000c607000000000000a4420f000000000001060400ffff3ce517cb/19/bfcf51959205d1da",
         ],
         shapes: "b58c0c14591fefc9",
         all_missing: [(130_000, 126_400), (200_200, 191_200), (268_600, 263_200)],
@@ -136,8 +138,6 @@ fn addresses_and_capital_instructions_match_golden() {
         let a = m.addresses;
         let addresses: Vec<u8> = [
             a.vault,
-            a.policy,
-            a.delegate,
             a.global_config,
             a.main_price_route,
             a.second_price_route,
@@ -218,9 +218,8 @@ fn swap_instructions_match_golden() {
             &TOKEN_PROGRAM_ID,
         );
         let plan = |input: Pubkey, output: Pubkey, two: bool| VaultSwapPlan {
-            price_section: price_section(),
             amount_in: 1_000_000,
-            minimum_out: 1_990,
+            minimum_out: NonZeroU64::new(1_990),
             valid_until: 1_000_100,
             hops: if two {
                 vec![
@@ -245,12 +244,60 @@ fn swap_instructions_match_golden() {
                 },
                 plan(second, main, false),
             ),
-            (VaultSwapKind::Recovery, plan(second, main, true)),
+            (
+                VaultSwapKind::Recovery {
+                    price_section: price_section(),
+                },
+                plan(second, main, true),
+            ),
             (VaultSwapKind::Closing, plan(second, main, false)),
         ]
         .map(|(kind, plan)| ix(&m.swap(kind, &plan).unwrap()));
         assert_eq!(swaps, golden.swaps);
     }
+}
+
+#[test]
+fn recovery_stage_and_an_unbounded_minimum_match_golden() {
+    let m = manager(TOKEN_PROGRAM_ID);
+    let a = m.addresses;
+    let asset = VaultStagingAsset {
+        mint: key(41),
+        token_program: TOKEN_2022_PROGRAM_ID,
+    };
+    let staging = asset.vault_ata(&a.vault);
+    let plan = |input, output, minimum_out| VaultSwapPlan {
+        amount_in: 1_000_000,
+        minimum_out,
+        valid_until: 1_000_100,
+        hops: vec![hop(50, a.vault, input, output, 60)],
+    };
+    let stage = m
+        .swap(
+            VaultSwapKind::RecoveryStage {
+                asset,
+                generation: 9,
+                price_section: price_section(),
+                main_price_section: [13, 14]
+                    .map(|seed| AccountMeta::new_readonly(key(seed), false))
+                    .to_vec(),
+            },
+            &plan(a.vault_second_ata, staging, NonZeroU64::new(1_990)),
+        )
+        .unwrap();
+    let unbounded = m
+        .swap(
+            VaultSwapKind::Closing,
+            &plan(a.vault_second_ata, a.vault_main_ata, None),
+        )
+        .unwrap();
+    assert_eq!(
+        [ix(&stage), ix(&unbounded)],
+        [
+            "4c020140420f0000000000c607000000000000a4420f0000000000090000000000000001060400ffff3ce517cb/28/ce6a598c22c8bc3b",
+            "4440420f00000000000000000000000000a4420f000000000001060400ffff3ce517cb/19/62c7f02a87b35b55",
+        ]
+    );
 }
 
 #[test]
@@ -265,9 +312,8 @@ fn swap_hops_must_chain_custody_and_stay_within_caps() {
         m.swap(
             kind.clone(),
             &VaultSwapPlan {
-                price_section: price_section(),
                 amount_in: 1,
-                minimum_out: 1,
+                minimum_out: NonZeroU64::new(1),
                 valid_until: 1,
                 hops,
             },
@@ -334,9 +380,8 @@ fn hop_header_carries_the_amount_offset() {
                 second_to_main: false,
             },
             &VaultSwapPlan {
-                price_section: price_section(),
                 amount_in: 1,
-                minimum_out: 1,
+                minimum_out: NonZeroU64::new(1),
                 valid_until: 1,
                 hops,
             },
@@ -369,9 +414,8 @@ fn staging_swap_layout_and_staging_mint() {
         generation: 0x0102_0304_0506_0708,
     };
     let plan = |input, output| VaultSwapPlan {
-        price_section: price_section(),
         amount_in: 1_000_000,
-        minimum_out: 1_990,
+        minimum_out: NonZeroU64::new(1_990),
         valid_until: 1_000_100,
         hops: vec![hop(50, a.vault, input, output, 60)],
     };
@@ -389,7 +433,7 @@ fn staging_swap_layout_and_staging_mint() {
     );
     assert_eq!(unstage.data[35], 1);
     assert_eq!(&unstage.data[36..41], &[6, 4, 0, 0xff, 0xff]);
-    let fixed: Vec<_> = unstage.accounts[..14]
+    let fixed: Vec<_> = unstage.accounts[..12]
         .iter()
         .map(|meta| (meta.pubkey, meta.is_signer, meta.is_writable))
         .collect();
@@ -398,8 +442,6 @@ fn staging_swap_layout_and_staging_mint() {
         [
             (key(1), true, false),
             (a.vault, false, true),
-            (a.policy, false, false),
-            (a.delegate, false, false),
             (a.global_config, false, false),
             (a.vault_second_ata, false, true),
             (key(4), false, false),
@@ -471,9 +513,8 @@ fn amount_offset_only_on_a_transit_source_and_inside_the_data() {
         hops[1].data = vec![0; 17];
         hops[index].amount_offset = Some(VaultSwapAmountOffset { offset, num, den });
         let plan = VaultSwapPlan {
-            price_section: price_section(),
             amount_in: 1,
-            minimum_out: 1,
+            minimum_out: NonZeroU64::new(1),
             valid_until: 1,
             hops,
         };
@@ -503,9 +544,8 @@ fn swap_accounts_cap_per_hop_and_across_the_path() {
             hop.accounts.resize(size, pad.clone());
         }
         let plan = VaultSwapPlan {
-            price_section: price_section(),
             amount_in: 1,
-            minimum_out: 1,
+            minimum_out: NonZeroU64::new(1),
             valid_until: 1,
             hops,
         };
@@ -588,8 +628,6 @@ fn pdas_match_golden() {
     );
     let pdas: Vec<u8> = [
         pda::vault(&program, &[7; 32]),
-        pda::vault_policy(&program, &vault),
-        pda::vault_delegate(&program, &vault, &user),
         pda::manager_stake(&program, &vault),
         pda::deposit_request(&program, &vault, &user),
         pda::deposit_escrow_authority(&program, &vault, &user),
@@ -603,7 +641,7 @@ fn pdas_match_golden() {
     .iter()
     .flat_map(|(address, bump)| address.to_bytes().into_iter().chain([*bump]))
     .collect();
-    assert_eq!(digest(&pdas), "4ac0d11bb5d2de1b");
+    assert_eq!(digest(&pdas), "393c884cd265bf97");
 }
 
 #[test]
@@ -612,19 +650,19 @@ fn fund_maker_position_matches_golden() {
         (
             TOKEN_PROGRAM_ID,
             [
-                "2b/9/968f0e546b17c484",
-                "2b/9/35f9407a4dc98214",
-                "2b/9/6524aed42e403599",
-                "2b/9/41bd28931f9f9789",
+                "2b/8/32af0d20a5b498ae",
+                "2b/8/a466e297ac8f194b",
+                "2b/8/81a746021b69597c",
+                "2b/8/9d787292261b0e1d",
             ],
         ),
         (
             TOKEN_2022_PROGRAM_ID,
             [
-                "2b/9/968f0e546b17c484",
-                "2b/9/42dcbbc2459ceb28",
-                "2b/9/0edf33941806db11",
-                "2b/9/41bd28931f9f9789",
+                "2b/8/32af0d20a5b498ae",
+                "2b/8/6b110b1704bf4520",
+                "2b/8/3d9b30f7d7ed9a9a",
+                "2b/8/9d787292261b0e1d",
             ],
         ),
     ];
@@ -675,11 +713,6 @@ fn fund_maker_position_matches_golden() {
 fn governance_instructions_match_golden() {
     use VaultGovernanceUpdateKind as Kind;
     let m = manager(TOKEN_2022_PROGRAM_ID);
-    let policy = VaultPolicyUpdate {
-        max_open_positions: 3,
-        max_rebalance_drift_bps: 150,
-        min_main_liquidity_bps: 2_500,
-    };
     let mut actual: Vec<_> = [
         VaultGovernanceUpdate::CapLimit(u64::MAX - 3),
         VaultGovernanceUpdate::Fees {
@@ -691,7 +724,6 @@ fn governance_instructions_match_golden() {
             value: 0b101,
             mask: 0b111,
         },
-        VaultGovernanceUpdate::Policy(policy),
         VaultGovernanceUpdate::GovernanceAuthority(key(30)),
     ]
     .into_iter()
@@ -705,17 +737,18 @@ fn governance_instructions_match_golden() {
         Kind::Fees,
         Kind::HwmReset,
         Kind::Capabilities,
-        Kind::Policy,
         Kind::GovernanceAuthority,
     ] {
         actual.push(ix(&m.apply_update(kind, key(31), prices).unwrap()));
         actual.push(ix(&m.cancel_update(kind, key(31))));
         unpriced.push(m.apply_update(kind, key(31), None).is_ok());
     }
-    actual.push(ix(&m
-        .rotate_delegate(key(32), VaultDelegatePermissions::ALL, 1_900_000_000)
-        .unwrap()));
-    actual.push(ix(&m.disable_delegate()));
+    for permissions in [
+        VaultDelegatePermissions::ALL,
+        VaultDelegatePermissions::default(),
+    ] {
+        actual.push(ix(&m.set_delegate(key(32), permissions).unwrap()));
+    }
     assert_eq!(
         actual,
         [
@@ -723,27 +756,24 @@ fn governance_instructions_match_golden() {
             "3701d007c80000000000000000000000000000000000000000000000000000000000/5/45c03854ef6a24bc",
             "3702f6ffffffffffffffffffffffffffffff00000000000000000000000000000000/5/87e39b3943882b86",
             "37030500000007000000000000000000000000000000000000000000000000000000/5/8e0cd501f9328fa8",
-            "370403009600c4090000000000000000000000000000000000000000000000000000/5/48194846a6c25808",
             "37051e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e/5/9104fa0231f4964e",
-            "3800/4/d0371903118ce95d",
+            "3800/3/4d44108e422419f1",
             "3900/4/cd7fafcea90fbe03",
-            "3801/17/d0bbcab7b62b8dc5",
+            "3801/16/2ec5ae87e36040be",
             "3901/4/45147bb440919f0e",
-            "3802/17/43a963367ed55b4a",
+            "3802/16/783ddba9ce7cf13b",
             "3902/4/a48478635846532e",
-            "3803/4/dc0663ae22446adb",
+            "3803/3/6926cef579e0dc76",
             "3903/4/599a443650ae290a",
-            "3804/4/142623051969a573",
-            "3904/4/7f29ff5418d81c11",
-            "3805/4/da408c2b2eb99f79",
+            "3805/3/3367ffe86892a0d3",
             "3905/4/1008c0966018528c",
-            "2f2020202020202020202020202020202020202020202020202020202020202020ff00000000b33f7100000000/5/db66018087f022ff",
-            "3e/3/4a35ed45ecc4ab38",
+            "2f2020202020202020202020202020202020202020202020202020202020202020ff000000/2/c41beba4e21b4b42",
+            "2f202020202020202020202020202020202020202020202020202020202020202000000000/2/c41beba4e21b4b42",
         ]
     );
-    assert_eq!(unpriced, [true, false, false, true, true, true]);
+    assert_eq!(unpriced, [true, false, false, true, true]);
     assert!(
-        m.rotate_delegate(key(32), VaultDelegatePermissions::from_bits(1 << 8), 0)
+        m.set_delegate(key(32), VaultDelegatePermissions::from_bits(1 << 8))
             .is_err()
     );
 }
@@ -774,7 +804,6 @@ fn second_leg_roll_applies_through_its_own_builder_and_refreshes_the_manager() {
         keys,
         [
             a.vault,
-            a.policy,
             pda::pending_vault_update(&args.program_id, &a.vault, 6).0,
             key(31),
             args.actor,
@@ -795,21 +824,21 @@ fn second_leg_roll_applies_through_its_own_builder_and_refreshes_the_manager() {
     assert_eq!(
         writable,
         [
-            true, true, true, true, true, true, true, false, false, true, false, false, false,
-            false, false, false
+            true, true, true, true, true, true, false, false, true, false, false, false, false,
+            false, false
         ]
     );
     assert!(
         ix.accounts
             .iter()
             .enumerate()
-            .all(|(i, meta)| meta.is_signer == (i == 4))
+            .all(|(i, meta)| meta.is_signer == (i == 3))
     );
     let section = price_section();
     let priced = m
         .apply_second_leg(key(31), new_mint, Some(&section))
         .unwrap();
-    assert_eq!(&priced.accounts[16..], &section[..]);
+    assert_eq!(&priced.accounts[15..], &section[..]);
 
     let mut account = m.test_account(Default::default());
     assert_eq!(m.ensure_current(&account), Ok(()));
@@ -832,10 +861,7 @@ fn second_leg_roll_applies_through_its_own_builder_and_refreshes_the_manager() {
         m.addresses.second_price_route,
         pda::price_route(&args.program_id, &new_mint).0
     );
-    assert_eq!(
-        (m.addresses.vault_main_ata, m.addresses.delegate),
-        (a.vault_main_ata, a.delegate)
-    );
+    assert_eq!(m.addresses.vault_main_ata, a.vault_main_ata);
     assert_ne!(stale, m);
     account.vault_id = [8; 32];
     assert!(matches!(
@@ -931,6 +957,10 @@ fn vault_account_decodes_golden_fields() {
     assert_eq!(
         v.second_leg_generation,
         u64::from_le_bytes(data[512..520].try_into().unwrap())
+    );
+    assert_eq!(
+        v.delegate_permissions,
+        VaultDelegatePermissions::from_bits(u32::from_le_bytes(data[520..524].try_into().unwrap()))
     );
 
     let mut short = data.clone();

@@ -16,8 +16,7 @@ use super::{VaultOperatorClient, VaultOperatorConfig, VaultRequestError, VaultTx
 use crate::orders::{BytesSigner, SignerLike};
 use crate::types::ids::OrderId;
 use crate::types::{
-    OptionTerms, TakerSide, VaultDelegatePermissions, VaultOperatorKind, VaultSwapDirection,
-    VaultSwapMode,
+    VaultDelegatePermissions, VaultOperatorKind, VaultSwapDirection, VaultSwapMode,
 };
 use crate::wire::decode_base58_64;
 use crate::ws::managed::{ManagedWsEvent, ManagedWsState, SendAwaitError};
@@ -42,7 +41,7 @@ fn vault_pda() -> crate::Address32 {
 
 fn config(url: String) -> VaultOperatorConfig {
     VaultOperatorConfig::new(
-        crate::ProductSet::ALL,
+        crate::ShapeSet::ALL,
         url,
         HelloData {
             protocol_version: crate::WS_PROTOCOL_VERSION.to_string(),
@@ -149,11 +148,23 @@ async fn vault_handshake_response(socket: &mut Socket, response: ServerMessage) 
             min_quote_validity_seconds: 100,
             settlement_buffer_seconds: 90,
             rate_limits: crate::ws::types::WsRateLimits {
-                connection: crate::ws::types::RateLimit::Unlimited,
-                wallet: crate::ws::types::RateLimit::Unlimited,
-                rfqs: crate::ws::types::RateLimit::Unlimited,
-                queries: crate::ws::types::RateLimit::Unlimited,
-                liquidity_provider: crate::ws::types::ProviderRateLimit::NotApplicable,
+                connection: crate::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                wallet: crate::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                rfqs: crate::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                queries: crate::ws::types::RateLimit {
+                    per_second: 0,
+                    burst: 0,
+                },
+                liquidity_provider: None,
             },
         }),
     )
@@ -200,7 +211,7 @@ async fn answer_reconcile(socket: &mut Socket, expected: &[&str]) {
     for expected_type in expected {
         let mut read = receive_client(socket).await;
         if let ClientMessage::Subscribe(subscribe) = read {
-            assert!(subscribe.products == crate::ProductSet::ALL);
+            assert!(subscribe.shapes == crate::ShapeSet::ALL);
             send_server(
                 socket,
                 ServerMessage::Reply(crate::ws::types::ReplyMessage {
@@ -243,28 +254,30 @@ async fn answer_reconcile(socket: &mut Socket, expected: &[&str]) {
                     quote_symbol: "QUOTE".into(),
                     underlying_decimals: 9,
                     quote_decimals: 6,
-                    terms: OptionTerms::CallSpread {
-                        lower_strike: crate::types::Strike::new(100),
-                        upper_strike: crate::types::Strike::new(120),
+                    side: crate::ws::types::PositionSide {
+                        terms: crate::terms::Terms::cash(&[
+                            crate::terms::Leg::new(crate::terms::LegKind::Call, 100, 1),
+                            crate::terms::Leg::new(crate::terms::LegKind::Call, 120, -1),
+                        ])
+                        .unwrap(),
+                        premium: crate::terms::SignedPrice(1),
+                        premium_atoms: crate::SignedAtoms::new(1),
+                        collateral: crate::ws::types::Collateral::Quote {
+                            atoms: crate::types::ids::Balance::new(0),
+                        },
                     },
-                    side: TakerSide::Sell,
                     state: crate::ws::types::PositionState::Open {},
                     quantity: crate::types::Quantity::new(1),
-                    price: crate::types::Price::new(1),
-                    total_premium: crate::types::ids::Balance::new(1),
                     created_at: std::time::UNIX_EPOCH,
                     expiry_ts: std::time::UNIX_EPOCH,
-                    underlying_price: crate::ws::types::UnderlyingPrice::Unavailable {},
+                    underlying_price: None,
                 }],
             }),
             ClientMessage::GetMmSummary(m) => ServerMessage::MmSummary(MmSummaryData {
                 request_id: m.request_id,
                 maker_pda: vault_pda(),
                 caps: crate::ws::types::MakerCapsSnapshot {
-                    positions: MakerPositionCapInfo {
-                        current: 0,
-                        limit: 10,
-                    },
+                    positions: MakerPositionCapInfo { used: 0, max: 10 },
                     notional: Vec::new(),
                     balances: Vec::new(),
                     quote_liabilities: Vec::new(),
@@ -291,19 +304,25 @@ async fn answer_reconcile(socket: &mut Socket, expected: &[&str]) {
                     next_cursor: None,
                 })
             }
+            ClientMessage::GetTokens(m) => ServerMessage::Tokens(crate::ws::types::TokensData {
+                next_cursor: None,
+                request_id: m.request_id,
+                tokens: Vec::new(),
+            }),
             other => panic!("unexpected reconcile read {other:?}"),
         };
         send_server(socket, reply).await;
     }
 }
 
-const TAKER_READS: &[&str] = &["get_my_active_rfqs", "get_positions"];
+const TAKER_READS: &[&str] = &["get_my_active_rfqs", "get_positions", "get_tokens"];
 const ALL_READS: &[&str] = &[
     "get_my_active_rfqs",
     "get_positions",
     "get_mm_summary",
     "get_active_rfqs",
     "get_my_quotes",
+    "get_tokens",
 ];
 
 async fn drain_until_closed(mut socket: Socket) {
@@ -642,7 +661,7 @@ async fn paused_swap_requests_receive_their_own_rejections_out_of_order() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trading_commands_resolve_on_their_receipt_or_rejection() {
-    use crate::types::ids::{MarketId, Quantity, Strike, TimeoutSeconds};
+    use crate::types::ids::{MarketId, Quantity, TimeoutSeconds};
     use crate::ws::types::{
         AcceptQuoteMessage, Delivery, RfqRequestMessage, ServerError, SubmitSignedSponsoredTxData,
         SwapExecutionState, SwapStatusMessage,
@@ -657,18 +676,17 @@ async fn trading_commands_resolve_on_their_receipt_or_rejection() {
             let ClientMessage::RfqRequest(rfq) = receive_client(&mut socket).await else {
                 panic!("expected RfqRequest");
             };
-            assert_eq!(rfq.terms.is_spread(), spread);
+            assert_eq!(rfq.terms.legs().len() == 2, spread);
             let created = serde_json::json!({
                 "type": "RfqCreated",
                 "data": {
                     "rfq_id": Uuid::new_v4(),
                     "rfq_version": 1,
                     "terms": rfq.terms,
-                    "side": rfq.side,
                     "request_id": rfq.request_id,
                     "expires_at": 1,
                     "created_at": 1,
-                    "order_options": [],
+                    "order_options": {"type": "exact"},
                 },
             });
             socket
@@ -735,13 +753,12 @@ async fn trading_commands_resolve_on_their_receipt_or_rejection() {
     let client = VaultOperatorClient::spawn(config(url)).expect("spawn");
     client.wait_until_ready().await.expect("ready");
     for terms in [
-        OptionTerms::CoveredCall {
-            strike: Strike::new(1),
-        },
-        OptionTerms::CallSpread {
-            lower_strike: Strike::new(1),
-            upper_strike: Strike::new(2),
-        },
+        crate::terms::written_call(1),
+        crate::terms::Terms::cash(&[
+            crate::terms::Leg::new(crate::terms::LegKind::Call, 1, -1),
+            crate::terms::Leg::new(crate::terms::LegKind::Call, 2, 1),
+        ])
+        .unwrap(),
     ] {
         client
             .rfq_request(RfqRequestMessage {
@@ -751,7 +768,6 @@ async fn trading_commands_resolve_on_their_receipt_or_rejection() {
                     212, 14, 46, 124, 130, 244, 207, 130, 70, 178, 204, 62, 13, 236, 184,
                 ])),
                 terms,
-                side: TakerSide::Sell,
                 quantity: Quantity::new(1),
                 timeout_seconds: TimeoutSeconds::new(30),
             })
@@ -1161,8 +1177,7 @@ async fn checked_signing_verifies_served_intent_before_signing() {
 
     use crate::chain::vault::{
         ComputeBudgetBounds, PairPriceRoutes, PriceRoute, VaultIntentError, VaultManager,
-        VaultManagerArgs, VaultOpenIntent, VaultOpenTerms, VaultStagingState, VaultSwapIntent,
-        VaultTradeTerms,
+        VaultManagerArgs, VaultOpenIntent, VaultStagingState, VaultSwapIntent, VaultTradeTerms,
     };
 
     let cases: Vec<serde_json::Value> =
@@ -1219,18 +1234,20 @@ async fn checked_signing_verifies_served_intent_before_signing() {
         writer: &writer,
         maker_owner: key(&case["maker_owner"]),
         maker_quote_signer: key(&p["quote_signer"]),
-        terms: VaultOpenTerms::Physical(VaultTradeTerms {
+        terms: VaultTradeTerms {
             underlying_mint: key(&p["underlying_mint"]),
             quote_mint: key(&p["quote_mint"]),
             expiry_ts: p["expiry_ts"].as_u64().unwrap(),
-            is_put: p["is_put"].as_bool().unwrap(),
-            side: crate::types::TakerSide::Sell,
-            strike: p["strike"].as_u64().unwrap(),
+            terms: crate::terms::ChainTerms::physical(
+                p["is_put"].as_bool().unwrap(),
+                p["strike"].as_u64().unwrap(),
+            ),
+            taker_is_holder: false,
             quantity: p["quantity"].as_u64().unwrap(),
             price: p["price"].as_u64().unwrap(),
             valid_until: p["valid_until"].as_u64().unwrap(),
             nonce: p["nonce"].as_u64().unwrap(),
-        }),
+        },
     };
     let mut to_sign = crate::ws::types::SponsoredTxToSignData {
         order_id: OrderId::from_hex(p["order_id"].as_str().unwrap()).unwrap(),

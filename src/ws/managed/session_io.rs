@@ -56,7 +56,7 @@ pub(super) fn handle_command(
                 }
                 Err((LaneFull::Closed, done)) => {
                     if let Some(tx) = done {
-                        let _ = tx.send(Err(ManagedWsError::Disconnected));
+                        let _ = tx.send(Err(ManagedWsError::NotSent));
                     }
                     Some(AuthenticatedSessionEnd::Disconnected)
                 }
@@ -104,7 +104,7 @@ pub(super) fn handle_command(
                 }
                 Err((LaneFull::Closed, _)) => {
                     if let Some(sender) = tracker.cancel(await_id) {
-                        let _ = sender.send(Err(SendAwaitError::Disconnected));
+                        let _ = sender.send(Err(SendAwaitError::NotSent));
                     }
                     Some(AuthenticatedSessionEnd::Disconnected)
                 }
@@ -159,7 +159,7 @@ mod tests {
     async fn explicit_epoch_quote_is_rejected_after_queue_wait_and_reconnect() {
         use crate::ws::managed::{ManagedWsHandle, ManagedWsState};
         use crate::ws::types::QuoteMessage;
-        use crate::{Nonce, OptionTerms, OrderId, Price, QuoteExpiry, Strike, TakerSide};
+        use crate::{Nonce, OrderId, QuoteExpiry};
 
         let (handle, mut commands) = ManagedWsHandle::test_handle(1, 1);
         handle.inject_state(ManagedWsState::Ready {
@@ -168,11 +168,8 @@ mod tests {
         let blocking_ticket = handle.try_send(ClientMessage::Ping).unwrap();
         let quote = ClientMessage::Quote(QuoteMessage {
             rfq_id: uuid::Uuid::nil(),
-            terms: OptionTerms::CoveredCall {
-                strike: Strike::new(1),
-            },
-            side: TakerSide::Sell,
-            price: Price::new(2),
+            terms: crate::terms::written_call(1),
+            price: crate::terms::SignedPrice(-2),
             valid_until: QuoteExpiry::from_unix_seconds(100),
             nonce: Nonce::new(3),
             order_id: OrderId::new([1; 32]),
